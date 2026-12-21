@@ -467,6 +467,8 @@ struct fastrpc_file {
 	char *servloc_name;
 	int file_close;
 	int dsp_proc_init;
+	/* The DSP did not confirm the release, it may still use our memory */
+	bool release_timed_out;
 	struct fastrpc_apps *apps;
 	struct hlist_head perf;
 	struct dentry *debugfs_file;
@@ -2250,10 +2252,13 @@ static inline int fastrpc_wait_for_response(struct smq_invoke_ctx *ctx,
 {
 	int interrupted = 0;
 
-	if (kernel) {
+	if (kernel && ctx->handle == FASTRPC_STATIC_HANDLE_PROCESS_GROUP &&
+	    ctx->sc == REMOTE_SCALARS_MAKE(1, 1, 0)) {
 		/*
-		 * 6.18 port: never block forever on the DSP (e.g. release of a
-		 * dying process): a stuck release leaks its session context bank.
+		 * 6.18 port: do not block a dying process forever when the DSP
+		 * does not answer its release. fastrpc_file_free() then keeps
+		 * the memory and the session. The callers of the other calls
+		 * free their buffers on error, so those wait for the DSP.
 		 */
 		if (!wait_for_completion_timeout(&ctx->work,
 						 msecs_to_jiffies(10000))) {
@@ -2261,7 +2266,9 @@ static inline int fastrpc_wait_for_response(struct smq_invoke_ctx *ctx,
 			       current->comm, ctx->handle, ctx->sc);
 			interrupted = -ETIMEDOUT;
 		}
-	} else
+	} else if (kernel)
+		wait_for_completion(&ctx->work);
+	else
 		interrupted = wait_for_completion_interruptible(&ctx->work);
 
 	return interrupted;
@@ -2475,7 +2482,7 @@ static int fastrpc_internal_invoke(struct fastrpc_file *fl, uint32_t mode,
 			ctx->msg.invoke.header.ctx, ctx->handle, ctx->sc);
 		context_save_interrupted(ctx);
 	}
-	else if (ctx)
+	else if (ctx && interrupted != -ETIMEDOUT)
 		context_free(ctx);
 	if (fl->ssrcount != fl->apps->channel[cid].ssrcount)
 		err = ECONNRESET;
@@ -2979,6 +2986,7 @@ static int fastrpc_release_current_dsp_process(struct fastrpc_file *fl)
 	ioctl.crc = NULL;
 	VERIFY(err, 0 == (err = fastrpc_internal_invoke(fl,
 		FASTRPC_MODE_PARALLEL, 1, &ioctl)));
+	fl->release_timed_out = err == -ETIMEDOUT;
 	if (err && fl->dsp_proc_init)
 		pr_err("adsprpc: %s: releasing DSP process failed with %d (0x%x) for %s\n",
 				__func__, err, err, current->comm);
@@ -3715,6 +3723,15 @@ static int fastrpc_file_free(struct fastrpc_file *fl)
 	cid = fl->cid;
 
 	(void)fastrpc_release_current_dsp_process(fl);
+	if (fl->release_timed_out) {
+		/*
+		 * The DSP process may still access its buffers and a late
+		 * response still refers to the context. Keep all of it.
+		 */
+		pr_err("adsprpc: %s: keeping the memory and session of a stuck DSP process\n",
+			current->comm);
+		return -ETIMEDOUT;
+	}
 
 	spin_lock(&fl->apps->hlock);
 	hlist_del_init(&fl->hn);
