@@ -93,7 +93,7 @@
 
 			qcom,chipid = <0x06050000>;
 			qcom,initial-pwrlevel = <6>;
-			qcom,idle-timeout = <600000>; /* msecs; BRING-UP: was 58, GMU suspend is broken */
+			qcom,idle-timeout = <80>; /* msecs */
 			qcom,no-nap;
 			qcom,highest-bank-bit = <16>;
 			qcom,min-access-length = <32>;

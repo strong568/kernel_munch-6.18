@@ -1493,6 +1493,8 @@ static int gmu_disable_gdsc(struct kgsl_device *device)
 	if (IS_ERR_OR_NULL(gmu->cx_gdsc))
 		return 0;
 
+	kgsl_iommu_smmu_put(device);
+
 	ret = regulator_disable(gmu->cx_gdsc);
 	if (ret) {
 		dev_err(&gmu->pdev->dev,
@@ -1614,6 +1616,7 @@ static int gmu_start(struct kgsl_device *device)
 
 		gmu_enable_gdsc(gmu);
 		gmu_enable_clks(device);
+		kgsl_iommu_smmu_get(device);
 		gmu_dev_ops->irq_enable(device);
 
 		/* Vote for minimal DDR BW for GMU to init */
@@ -1645,6 +1648,7 @@ static int gmu_start(struct kgsl_device *device)
 
 		gmu_enable_gdsc(gmu);
 		gmu_enable_clks(device);
+		kgsl_iommu_smmu_get(device);
 		gmu_dev_ops->irq_enable(device);
 
 		ret = gmu_dev_ops->rpmh_gpu_pwrctrl(device, GMU_FW_START,
@@ -1666,6 +1670,7 @@ static int gmu_start(struct kgsl_device *device)
 
 		gmu_enable_gdsc(gmu);
 		gmu_enable_clks(device);
+		kgsl_iommu_smmu_get(device);
 		gmu_dev_ops->irq_enable(device);
 
 		ret = gmu_dev_ops->rpmh_gpu_pwrctrl(

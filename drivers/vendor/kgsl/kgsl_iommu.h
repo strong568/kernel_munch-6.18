@@ -209,4 +209,7 @@ kgsl_iommu_reg(struct kgsl_iommu_context *ctx, enum kgsl_iommu_reg_map reg)
 		readl_relaxed(kgsl_iommu_reg((_ctx), KGSL_IOMMU_CTX_##REG))
 
 
+void kgsl_iommu_smmu_get(struct kgsl_device *device);
+void kgsl_iommu_smmu_put(struct kgsl_device *device);
+
 #endif

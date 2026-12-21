@@ -378,7 +378,7 @@ static void kgsl_tlb_flush_all(void *cookie)
 
 	if (!ctx || !ctx->smmu_tlb || !ctx->smmu_tlb->tlb_flush_all)
 		return;
-	if (pm_runtime_get_if_in_use(ctx->smmu_dev) <= 0)
+	if (pm_runtime_get_if_active(ctx->smmu_dev) <= 0)
 		return;
 	ctx->smmu_tlb->tlb_flush_all((void *)ctx->smmu_priv.cookie);
 	pm_runtime_put_autosuspend(ctx->smmu_dev);
@@ -392,7 +392,7 @@ static void kgsl_tlb_flush_walk(unsigned long iova, size_t size, size_t granule,
 
 	if (!ctx || !ctx->smmu_tlb || !ctx->smmu_tlb->tlb_flush_walk)
 		return;
-	if (pm_runtime_get_if_in_use(ctx->smmu_dev) <= 0)
+	if (pm_runtime_get_if_active(ctx->smmu_dev) <= 0)
 		return;
 	ctx->smmu_tlb->tlb_flush_walk(iova, size, granule, (void *)ctx->smmu_priv.cookie);
 	pm_runtime_put_autosuspend(ctx->smmu_dev);
@@ -592,15 +592,12 @@ static int kgsl_pt_create(struct kgsl_iommu_context *ctx, struct kgsl_iommu_pt *
 	/* the first pagetable tells adreno-smmu to enable TTBR0 */
 	mutex_lock(&ctx->pt_lock);
 	if (ctx->nr_pts++ == 0) {
-		/*
-		 * BRING-UP: keep the SMMU powered while TTBR0 pagetables are in use: when it
-		 * resumes, arm-smmu rewrites the context bank with the default TTBR0 and the
-		 * pagetable the CP switched to is lost.
-		 */
-		if (ctx->smmu_dev && !ctx->smmu_pm_held &&
-		    pm_runtime_resume_and_get(ctx->smmu_dev) == 0)
-			ctx->smmu_pm_held = true;
-		ret = priv->set_ttbr0_cfg(priv->cookie, &pt->cfg);
+		/* this writes the context bank */
+		ret = pm_runtime_resume_and_get(ctx->smmu_dev);
+		if (!ret) {
+			ret = priv->set_ttbr0_cfg(priv->cookie, &pt->cfg);
+			pm_runtime_put_autosuspend(ctx->smmu_dev);
+		}
 		if (ret) {
 			ctx->nr_pts--;
 			mutex_unlock(&ctx->pt_lock);
@@ -622,12 +619,62 @@ static void kgsl_pt_free(struct kgsl_iommu_pt *pt)
 		return;
 
 	mutex_lock(&ctx->pt_lock);
-	if (--ctx->nr_pts == 0)
+	if (--ctx->nr_pts == 0 && !pm_runtime_resume_and_get(ctx->smmu_dev)) {
 		ctx->smmu_priv.set_ttbr0_cfg(ctx->smmu_priv.cookie, NULL);
+		pm_runtime_put_autosuspend(ctx->smmu_dev);
+	}
 	mutex_unlock(&ctx->pt_lock);
 
 	free_io_pgtable_ops(pt->pgtbl_ops);
 	pt->pgtbl_ops = NULL;
+}
+
+/*
+ * The SMMU stays powered while the GMU is: a resume rewrites the context bank and
+ * would lose the pagetable the CP switched to. Before the GMU goes down the SMMU
+ * has to be released, it is in the same power domain.
+ */
+void kgsl_iommu_smmu_get(struct kgsl_device *device)
+{
+	struct kgsl_iommu_context *ctx =
+		&KGSL_IOMMU_PRIV(device)->ctx[KGSL_IOMMU_CONTEXT_USER];
+	struct kgsl_pagetable *default_pt = device->mmu.defaultpagetable;
+	struct adreno_smmu_priv *priv = &ctx->smmu_priv;
+	struct kgsl_iommu_pt *pt;
+
+	if (!ctx->smmu_dev || ctx->smmu_pm_held)
+		return;
+	if (pm_runtime_resume_and_get(ctx->smmu_dev)) {
+		dev_err(device->dev, "Failed to power the SMMU\n");
+		return;
+	}
+	ctx->smmu_pm_held = true;
+
+	if (IS_ERR_OR_NULL(default_pt) || !default_pt->priv)
+		return;
+
+	/*
+	 * The CP starts on the default pagetable. If the SMMU did not lose power, TTBR0
+	 * still points to the last one the CP used, which may be gone.
+	 */
+	pt = default_pt->priv;
+	mutex_lock(&ctx->pt_lock);
+	priv->set_ttbr0_cfg(priv->cookie, NULL);
+	if (priv->set_ttbr0_cfg(priv->cookie, &pt->cfg))
+		dev_err(device->dev, "Failed to set the default pagetable\n");
+	mutex_unlock(&ctx->pt_lock);
+	kgsl_tlb_flush_all(pt);
+}
+
+void kgsl_iommu_smmu_put(struct kgsl_device *device)
+{
+	struct kgsl_iommu_context *ctx =
+		&KGSL_IOMMU_PRIV(device)->ctx[KGSL_IOMMU_CONTEXT_USER];
+
+	if (!ctx->smmu_pm_held)
+		return;
+	ctx->smmu_pm_held = false;
+	pm_runtime_put_sync_suspend(ctx->smmu_dev);
 }
 
 static void _detach_pt(struct kgsl_iommu_pt *iommu_pt,

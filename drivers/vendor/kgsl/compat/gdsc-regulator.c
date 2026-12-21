@@ -15,6 +15,7 @@
 
 struct kgsl_gdsc {
 	struct regulator_desc desc;
+	/* runtime PM of this device switches the domain */
 	struct device *dev;
 	struct device *pd_dev;
 	bool enabled;
@@ -93,8 +94,20 @@ static int kgsl_gdsc_probe(struct platform_device *pdev)
 		return ret;
 
 	gdsc->dev = dev;
+	/*
+	 * fw_devlink keeps the suppliers of an active device active, and kgsl stays
+	 * active while the GPU is open. The CX domain would then never switch off
+	 * with the regulator, so control it through a device without such links.
+	 * GX (the one with a parent supply) is switched by the GMU, leave it alone.
+	 */
+	if (dev->pm_domain && !of_property_present(dev->of_node, "vin-supply")) {
+		dev_pm_domain_detach(dev, true);
+		gdsc->dev = dev_pm_domain_attach_by_id(dev, 0);
+		if (IS_ERR_OR_NULL(gdsc->dev))
+			return gdsc->dev ? PTR_ERR(gdsc->dev) : -ENODEV;
+	}
 	/* several domains are attached as virtual devices, ours is the first */
-	gdsc->pd_dev = domains && domains->num_pds ? domains->pd_devs[0] : dev;
+	gdsc->pd_dev = domains && domains->num_pds ? domains->pd_devs[0] : gdsc->dev;
 	gdsc->desc.name = dev->of_node->name;
 	gdsc->desc.ops = &kgsl_gdsc_ops;
 	gdsc->desc.type = REGULATOR_VOLTAGE;
