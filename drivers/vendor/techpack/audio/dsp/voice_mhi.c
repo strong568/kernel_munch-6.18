@@ -134,9 +134,10 @@ static int voice_mhi_notifier_service_cb(struct notifier_block *nb,
 		if (voice_mhi_lcl.apr_mvm_handle) {
 			apr_reset(voice_mhi_lcl.apr_mvm_handle);
 			voice_mhi_lcl.apr_mvm_handle = NULL;
-			VOICE_MHI_STATE_RESET(voice_mhi_lcl.voice_mhi_state,
-					VOICE_MHI_ADSP_UP);
 		}
+		/* Also without a handle, or the next UP would not register */
+		VOICE_MHI_STATE_RESET(voice_mhi_lcl.voice_mhi_state,
+				VOICE_MHI_ADSP_UP);
 		break;
 	case AUDIO_NOTIFIER_SERVICE_UP:
 		if (!VOICE_MHI_STATE_CHECK(voice_mhi_lcl.voice_mhi_state,
@@ -401,6 +402,8 @@ static void voice_mhi_register_apr_and_send(struct work_struct *work)
 	ret = voice_mhi_apr_register();
 	if (ret) {
 		pr_err("%s: APR registration failed %d\n", __func__, ret);
+		VOICE_MHI_STATE_RESET(voice_mhi_lcl.voice_mhi_state,
+				VOICE_MHI_ADSP_UP);
 		return;
 	}
 	mutex_lock(&voice_mhi_lcl.mutex);
@@ -551,8 +554,11 @@ static int voice_mhi_probe(struct platform_device *pdev)
 
 		ret = voice_mhi_apr_register();
 		/* If fails register during audio notifier UP event */
-		if (ret)
+		if (ret) {
 			pr_err("%s: APR register failed %d\n", __func__, ret);
+			VOICE_MHI_STATE_RESET(voice_mhi_lcl.voice_mhi_state,
+					VOICE_MHI_ADSP_UP);
+		}
 		ret = mhi_driver_register(&voice_mhi_driver);
 		if (ret) {
 			pr_err("%s: mhi register failed %d\n", __func__, ret);
