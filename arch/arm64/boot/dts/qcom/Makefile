@@ -288,6 +288,10 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-sony-xperia-edo-pdx206.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-xiaomi-elish-boe.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-xiaomi-elish-csot.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-xiaomi-pipa.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-xiaomi-munch.dtb
+ifeq ($(CONFIG_QCOM_SDE_DISPLAY),y)
+$(obj)/sm8250-xiaomi-munch.dtb: private dtc_cpp_flags += -DQCOM_SDE_DISPLAY
+endif
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8350-hdk.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8350-microsoft-surface-duo2.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8350-mtp.dtb
@@ -350,3 +354,11 @@ x1p42100-hp-omnibook-x14-el2-dtbs := x1p42100-hp-omnibook-x14.dtb x1-el2.dtbo
 dtb-$(CONFIG_ARCH_QCOM)	+= x1p42100-hp-omnibook-x14.dtb x1p42100-hp-omnibook-x14-el2.dtb
 x1p42100-lenovo-thinkbook-16-el2-dtbs	:= x1p42100-lenovo-thinkbook-16.dtb x1-el2.dtbo
 dtb-$(CONFIG_ARCH_QCOM)	+= x1p42100-lenovo-thinkbook-16.dtb x1p42100-lenovo-thinkbook-16-el2.dtb
+
+ifeq ($(CONFIG_MUNCH_CAMERA),y)
+$(obj)/sm8250-xiaomi-munch.dtb: private dtc_cpp_flags += -DMUNCH_CAMERA
+endif
+
+ifeq ($(CONFIG_MSM_CVP_V4L2),y)
+$(obj)/sm8250-xiaomi-munch.dtb: private dtc_cpp_flags += -DMUNCH_CVP
+endif

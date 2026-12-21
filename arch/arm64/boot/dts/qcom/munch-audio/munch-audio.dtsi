@@ -1,0 +1,82 @@
+/* munch: 4.19 (Xiaomi kona) audio DT for the ported techpack audio stack */
+#include "kona-audio.dtsi"
+#include "kona-audio-overlay.dtsi"
+#include "munch-audio-overlay.dtsi"
+#include "munch-audio-pinctrl.dtsi"
+
+/ {
+	reserved-memory {
+		/* Voice packets between the ADSP and the SDX55 over PCIe */
+		mailbox_mem: mailbox_region {
+			compatible = "shared-dma-pool";
+			no-map;
+			alloc-ranges = <0x0 0x80000000 0x0 0x80000000>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x20000>;
+		};
+	};
+};
+
+&soc {
+	adsp_loader: qcom,msm-adsp-loader {
+		status = "ok";
+		compatible = "qcom,adsp-loader";
+		qcom,adsp-state = <0>;
+		qcom,rproc-handle = <&adsp>; /* makes dtc emit a phandle for &adsp */
+	};
+};
+
+&i2c3 {
+	status = "ok";
+	/* TOP Speaker */
+	tfa98xx@34 {
+		compatible = "nxp,tfa98xx";
+		reset-gpio = <&tlmm 114 0>;
+		irq-gpio = <&tlmm 113 0>;
+		spk-sw-gpio = <&tlmm 127 0>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <113 0>;
+		interrupt-names = "smartpa_irq";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&smartpa_top_int_active &smartpa_enable_top_active>;
+		pinctrl-1 = <&smartpa_top_int_suspend &smartpa_enable_top_suspend>;
+		reg = <0x34>;
+		status = "ok";
+	};
+	/* Bottom Speaker */
+	tfa98xx@35 {
+		compatible = "nxp,tfa98xx";
+		reset-gpio = <&tlmm 140 0>;
+		irq-gpio = <&tlmm 112 0>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <112 0>;
+		interrupt-names = "smartpa_irq";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&smartpa_bot_int_active &smartpa_enable_bot_active>;
+		pinctrl-1 = <&smartpa_bot_int_suspend &smartpa_enable_bot_suspend>;
+		reg = <0x35>;
+		status = "ok";
+	};
+};
+
+/* munch has no WSA881x; GPIO127 belongs to the top TFA9874 speaker switch */
+&wsa_spkr_en1 {
+	status = "disabled";
+};
+
+&wsa_spkr_en2 {
+	status = "disabled";
+};
+
+/ {
+	aliases {
+		swr0 = &swr0;
+		swr1 = &swr1;
+		swr2 = &swr2;
+	};
+};
+
+/* TEMP: btfm_slim (BT SCO over SLIMbus) not ported yet */
+&kona_snd {
+	qcom,wcn-bt = <0>;
+};
