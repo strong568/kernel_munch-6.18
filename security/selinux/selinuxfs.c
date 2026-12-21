@@ -133,6 +133,20 @@ static ssize_t sel_read_enforce(struct file *filp, char __user *buf,
 }
 
 #ifdef CONFIG_SECURITY_SELINUX_DEVELOP
+/*
+ * Bring-up aid: with selinux_force_permissive on the command line, writes to
+ * /sys/fs/selinux/enforce cannot switch to enforcing, so Android init on a user
+ * build stays permissive and its denials are only logged.
+ */
+static bool selinux_force_permissive __ro_after_init;
+
+static int __init selinux_force_permissive_setup(char *str)
+{
+	selinux_force_permissive = true;
+	return 1;
+}
+__setup("selinux_force_permissive", selinux_force_permissive_setup);
+
 static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 				 size_t count, loff_t *ppos)
 
@@ -158,6 +172,10 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 		goto out;
 
 	new_value = !!scan_value;
+	if (new_value && selinux_force_permissive) {
+		pr_warn_once("SELinux: selinux_force_permissive, staying permissive\n");
+		new_value = 0;
+	}
 
 	old_value = enforcing_enabled();
 	if (new_value != old_value) {
