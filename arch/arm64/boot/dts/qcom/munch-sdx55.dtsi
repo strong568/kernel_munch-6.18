@@ -58,6 +58,18 @@
 			mhi,sfr-support;
 			mhi,name = "esoc0";
 
+			mhi_devices {
+				mhi_subsys_adsp_0 {
+					mhi,chan = "ADSP_0";
+					mhi,early-notify;
+				};
+
+				mhi_subsys_slpi_0 {
+					mhi,chan = "SLPI_0";
+					mhi,early-notify;
+				};
+			};
+
 			mhi_channels {
 				#address-cells = <1>;
 				#size-cells = <0>;
