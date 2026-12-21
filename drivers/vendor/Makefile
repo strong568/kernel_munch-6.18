@@ -10,6 +10,7 @@ obj-$(CONFIG_INPUT_GOODIX_FP_SPI)		+= input/goodix_fp_spi.o
 obj-$(CONFIG_TOUCHSCREEN_FOCALTECH_FT3658U)	+= input/focaltech_ft3658u.o
 obj-y						+= input/xiaomi/
 obj-$(CONFIG_TOUCHSCREEN_FOCALTECH_3658U)	+= input/focaltech_3658u/
+obj-$(CONFIG_MSM_GLOBAL_SYNX)			+= media/synx/
 obj-$(CONFIG_FUEL_GAUGE_BQ27Z561_MUNCH)	+= soc/sysfs_links.o
 obj-y						+= power/qcom/ power/ti/
 obj-y						+= usbpd/
