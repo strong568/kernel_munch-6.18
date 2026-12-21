@@ -28,6 +28,7 @@
 #include "dpu_hw_ctl.h"
 #include "dpu_hw_dspp.h"
 #include "dpu_crtc.h"
+#include "dpu_dc_dim.h"
 #include "dpu_plane.h"
 #include "dpu_encoder.h"
 #include "dpu_vbif.h"
@@ -41,8 +42,19 @@
 /* timeout in ms waiting for frame done */
 #define DPU_CRTC_FRAME_DONE_TIMEOUT_MS	60
 
-#define	CONVERT_S3_15(val) \
-	(((((u64)val) & ~BIT_ULL(63)) >> 17) & GENMASK_ULL(17, 0))
+/*
+ * The CTM entries are sign-magnitude S31.32, the PCC coefficients of the
+ * DSPP are two's complement S3.15 in 18 bits.
+ */
+static u32 dpu_crtc_ctm_to_s3_15(u64 val)
+{
+	u32 coeff = min_t(u64, (val & ~BIT_ULL(63)) >> 17, GENMASK(16, 0));
+
+	if (val & BIT_ULL(63))
+		coeff = -coeff;
+
+	return coeff & GENMASK(17, 0);
+}
 
 static struct dpu_kms *_dpu_crtc_get_kms(struct drm_crtc *crtc)
 {
@@ -790,26 +802,28 @@ static int _dpu_crtc_check_and_setup_lm_bounds(struct drm_crtc *crtc,
 static void _dpu_crtc_get_pcc_coeff(struct drm_crtc_state *state,
 		struct dpu_hw_pcc_cfg *cfg)
 {
-	struct drm_color_ctm *ctm;
+	struct drm_color_ctm dimmed, *ctm;
 
 	memset(cfg, 0, sizeof(struct dpu_hw_pcc_cfg));
 
-	ctm = (struct drm_color_ctm *)state->ctm->data;
-
-	if (!ctm)
+	if (!state->ctm->data)
 		return;
 
-	cfg->r.r = CONVERT_S3_15(ctm->matrix[0]);
-	cfg->g.r = CONVERT_S3_15(ctm->matrix[1]);
-	cfg->b.r = CONVERT_S3_15(ctm->matrix[2]);
+	dimmed = *(struct drm_color_ctm *)state->ctm->data;
+	dpu_dc_dim_apply(state, &dimmed);
+	ctm = &dimmed;
 
-	cfg->r.g = CONVERT_S3_15(ctm->matrix[3]);
-	cfg->g.g = CONVERT_S3_15(ctm->matrix[4]);
-	cfg->b.g = CONVERT_S3_15(ctm->matrix[5]);
+	cfg->r.r = dpu_crtc_ctm_to_s3_15(ctm->matrix[0]);
+	cfg->g.r = dpu_crtc_ctm_to_s3_15(ctm->matrix[1]);
+	cfg->b.r = dpu_crtc_ctm_to_s3_15(ctm->matrix[2]);
 
-	cfg->r.b = CONVERT_S3_15(ctm->matrix[6]);
-	cfg->g.b = CONVERT_S3_15(ctm->matrix[7]);
-	cfg->b.b = CONVERT_S3_15(ctm->matrix[8]);
+	cfg->r.g = dpu_crtc_ctm_to_s3_15(ctm->matrix[3]);
+	cfg->g.g = dpu_crtc_ctm_to_s3_15(ctm->matrix[4]);
+	cfg->b.g = dpu_crtc_ctm_to_s3_15(ctm->matrix[5]);
+
+	cfg->r.b = dpu_crtc_ctm_to_s3_15(ctm->matrix[6]);
+	cfg->g.b = dpu_crtc_ctm_to_s3_15(ctm->matrix[7]);
+	cfg->b.b = dpu_crtc_ctm_to_s3_15(ctm->matrix[8]);
 }
 
 static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
@@ -849,6 +863,7 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
 		struct drm_atomic_state *state)
 {
+	struct drm_crtc_state *old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
 	struct drm_encoder *encoder;
 
@@ -859,6 +874,14 @@ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
 	}
 
 	DRM_DEBUG_ATOMIC("crtc%d\n", crtc->base.id);
+
+	/* a new mode without a modeset, see dpu_kms_can_switch_mode() */
+	if (crtc->state->active && !drm_atomic_crtc_needs_modeset(crtc->state) &&
+	    !drm_mode_equal(&old_crtc_state->adjusted_mode,
+			    &crtc->state->adjusted_mode)) {
+		drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
+			dpu_encoder_switch_mode(encoder, &crtc->state->adjusted_mode);
+	}
 
 	_dpu_crtc_check_and_setup_lm_bounds(crtc, crtc->state);
 
@@ -1516,6 +1539,10 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 			continue;
 
 		dpu_pstate->needs_dirtyfb = needs_dirtyfb;
+
+		/* for dpu_core_perf_crtc_check(), planes of this commit only */
+		if (drm_atomic_get_new_plane_state(state, plane))
+			dpu_plane_calc_perf(&dpu_pstate->base, &crtc_state->mode);
 	}
 
 	atomic_inc(&_dpu_crtc_get_kms(crtc)->bandwidth_ref);
