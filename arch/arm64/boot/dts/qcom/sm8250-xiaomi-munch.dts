@@ -800,6 +800,7 @@
 	dr_mode = "otg";
 	usb-role-switch;
 	maximum-speed = "high-speed";
+	usb-psy-name = "usb";
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
 };
