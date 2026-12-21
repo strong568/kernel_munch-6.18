@@ -24,6 +24,16 @@
 #include <sound/soc.h>
 #include <sound/jack.h>
 
+/*
+ * The codec drivers pass the highest value as xmax (-84..40 dB). Mainline takes
+ * the number of steps there, so 0 dB (84) reads back as 40, and user space then
+ * restores 40, which is -44 dB. Use the signed control, as lpass-tx-macro does.
+ * All users have a shift of 0.
+ */
+#undef SOC_SINGLE_SX_TLV
+#define SOC_SINGLE_SX_TLV(xname, xreg, xshift, xmin, xmax, tlv_array) \
+	SOC_SINGLE_S8_TLV(xname, xreg, xmin, xmax, tlv_array)
+
 struct soc_multi_mixer_control {
 	int min, max, platform_max, count;
 	unsigned int reg, rreg, shift, rshift, invert;
