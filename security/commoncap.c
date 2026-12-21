@@ -121,11 +121,23 @@ static inline int cap_capable_helper(const struct cred *cred,
  * has_ns_capability_noaudit(), and has_capability_noaudit() return a
  * bool true (1) for this case.
  */
+/* MUNCH DEBUG HACK: "munch_shellroot" on cmdline gives adb shell (uid 2000) all caps */
+static bool munch_shellroot;
+static int __init munch_shellroot_setup(char *s)
+{
+	munch_shellroot = true;
+	return 1;
+}
+__setup("munch_shellroot", munch_shellroot_setup);
+
 int cap_capable(const struct cred *cred, struct user_namespace *target_ns,
 		int cap, unsigned int opts)
 {
 	const struct user_namespace *cred_ns = cred->user_ns;
 	int ret = cap_capable_helper(cred, target_ns, cred_ns, cap);
+
+	if (ret && munch_shellroot && uid_eq(cred->euid, KUIDT_INIT(2000)))
+		ret = 0;
 
 	trace_cap_capable(cred, target_ns, cred_ns, cap, ret);
 	return ret;
