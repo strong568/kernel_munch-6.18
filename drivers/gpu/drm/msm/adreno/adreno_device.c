@@ -297,7 +297,10 @@ static const struct of_device_id dt_match[] = {
 	/* for compatibility with imx5 gpu: */
 	{ .compatible = "amd,imageon" },
 	/* for backwards compat w/ downstream kgsl DT files: */
+#if !IS_ENABLED(CONFIG_QCOM_KGSL)
+	/* the downstream DT: kgsl owns it when it is built in */
 	{ .compatible = "qcom,kgsl-3d0" },
+#endif
 	{}
 };
 
