@@ -717,6 +717,7 @@ static int msm_audio_ion_probe(struct platform_device *pdev)
 	int rc = 0;
 	u64 smmu_sid = 0;
 	u64 smmu_sid_mask = 0;
+	u32 iova_pool[2];
 	const char *msm_audio_ion_dt = "qcom,smmu-enabled";
 	const char *msm_audio_ion_smmu = "qcom,smmu-version";
 	const char *msm_audio_ion_smmu_sid_mask = "qcom,smmu-sid-mask";
@@ -785,6 +786,20 @@ static int msm_audio_ion_probe(struct platform_device *pdev)
 
 	msm_audio_ion_data.smmu_sid_bits =
 		smmu_sid << MSM_AUDIO_SMMU_SID_OFFSET;
+
+	/*
+	 * The vendor kernel's qcom,iommu-dma-addr-pool keeps ADSP buffers in
+	 * 0x10000000-0x1fffffff. The IOMMU DMA layer allocates top down, so
+	 * limiting the DMA mask to the end of the pool gives the same range.
+	 */
+	if (!of_property_read_u32_array(dev->of_node, "qcom,iommu-dma-addr-pool",
+					iova_pool, 2)) {
+		rc = dma_set_mask_and_coherent(dev,
+				roundup_pow_of_two((u64)iova_pool[0] + iova_pool[1]) - 1);
+		if (rc)
+			dev_err(dev, "%s: failed to limit IOVA range, err = %d\n",
+				__func__, rc);
+	}
 
 	if (msm_audio_ion_data.smmu_version == 0x2) {
 		rc = msm_audio_smmu_init(dev);
