@@ -10,19 +10,38 @@
 
 #include <linux/module.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 
 #include "../mhi.h"
 
 #define SDX55_RMNET_CTL_MRU 256
 
+/* The probe and the receive callback both add buffers to the ring. */
+static DEFINE_SPINLOCK(sdx55_rmnet_ctl_lock);
+
 static int sdx55_rmnet_ctl_queue(struct mhi_device *mhi_dev, void *buf)
 {
-	int ret = sdx55_mhi_queue_transfer(mhi_dev, DMA_FROM_DEVICE, buf,
-					   SDX55_RMNET_CTL_MRU, MHI_EOT);
+	int ret;
 
+	spin_lock_bh(&sdx55_rmnet_ctl_lock);
+	ret = sdx55_mhi_queue_transfer(mhi_dev, DMA_FROM_DEVICE, buf,
+				       SDX55_RMNET_CTL_MRU, MHI_EOT);
+	spin_unlock_bh(&sdx55_rmnet_ctl_lock);
 	if (ret)
 		kfree(buf);
 	return ret;
+}
+
+static void sdx55_rmnet_ctl_fill(struct mhi_device *mhi_dev, gfp_t gfp)
+{
+	int slots = sdx55_mhi_get_no_free_descriptors(mhi_dev, DMA_FROM_DEVICE);
+	void *buf;
+
+	while (slots-- > 0) {
+		buf = kmalloc(SDX55_RMNET_CTL_MRU, gfp);
+		if (!buf || sdx55_rmnet_ctl_queue(mhi_dev, buf))
+			break;
+	}
 }
 
 static void sdx55_rmnet_ctl_rx(struct mhi_device *mhi_dev, struct mhi_result *result)
@@ -32,6 +51,8 @@ static void sdx55_rmnet_ctl_rx(struct mhi_device *mhi_dev, struct mhi_result *re
 		return;
 	}
 	sdx55_rmnet_ctl_queue(mhi_dev, result->buf_addr);
+	/* Replace the buffers that an earlier failure took out of the ring */
+	sdx55_rmnet_ctl_fill(mhi_dev, GFP_ATOMIC);
 }
 
 /* Nothing is transmitted, but the MHI core requires a callback. */
@@ -41,19 +62,13 @@ static void sdx55_rmnet_ctl_tx_done(struct mhi_device *mhi_dev, struct mhi_resul
 
 static int sdx55_rmnet_ctl_probe(struct mhi_device *mhi_dev, const struct mhi_device_id *id)
 {
-	int slots, ret;
-	void *buf;
+	int ret;
 
 	ret = sdx55_mhi_prepare_for_transfer(mhi_dev);
 	if (ret)
 		return ret;
 
-	slots = sdx55_mhi_get_no_free_descriptors(mhi_dev, DMA_FROM_DEVICE);
-	while (slots-- > 0) {
-		buf = kmalloc(SDX55_RMNET_CTL_MRU, GFP_KERNEL);
-		if (!buf || sdx55_rmnet_ctl_queue(mhi_dev, buf))
-			break;
-	}
+	sdx55_rmnet_ctl_fill(mhi_dev, GFP_KERNEL);
 	dev_info(&mhi_dev->dev, "RMNET_CTL channel started\n");
 	return 0;
 }
