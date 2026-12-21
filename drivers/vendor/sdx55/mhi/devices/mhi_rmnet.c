@@ -5,6 +5,7 @@
 #include <linux/module.h>
 #include <linux/netdevice.h>
 #include <linux/uaccess.h>
+#include <linux/workqueue.h>
 
 #include "../mhi.h"
 
@@ -12,6 +13,8 @@
 #define SDX55_RMNET_MRU SKB_WITH_OVERHEAD(0x8000)
 /* Leaves room for the QMAP header above a 1500 byte rmnet_data MTU. */
 #define SDX55_RMNET_MTU 16384
+/* Pause before receive buffers that could not be allocated are tried again */
+#define SDX55_RMNET_RETRY msecs_to_jiffies(100)
 
 /* Legacy RMNET netdev ioctls used by the vendor data service. */
 #define RMNET_GET_LLP		(SIOCDEVPRIVATE + 3)
@@ -39,12 +42,14 @@ struct sdx55_rmnet {
 	struct mhi_device *mhi_dev;
 	/* Hardware coalesced receive, completed through mhi_dev's event ring */
 	struct mhi_device *rsc_dev;
+	struct delayed_work refill_work;
 };
 
 /* The SDX55 is the only device on this bus. */
 static struct net_device *sdx55_rmnet_netdev;
 
-static void sdx55_rmnet_refill(struct mhi_device *mhi_dev, gfp_t gfp)
+/* Returns false if the ring could not be filled up. */
+static bool sdx55_rmnet_refill(struct mhi_device *mhi_dev, gfp_t gfp)
 {
 	struct device *dma_dev = mhi_dev->mhi_cntrl->dev;
 	int slots = sdx55_mhi_get_no_free_descriptors(mhi_dev, DMA_FROM_DEVICE);
@@ -54,11 +59,11 @@ static void sdx55_rmnet_refill(struct mhi_device *mhi_dev, gfp_t gfp)
 	while (slots-- > 0) {
 		buf = kmalloc(sizeof(*buf), gfp);
 		if (!buf)
-			return;
+			return false;
 		skb = alloc_skb(SDX55_RMNET_MRU, gfp);
 		if (!skb) {
 			kfree(buf);
-			return;
+			return false;
 		}
 
 		buf->skb = skb;
@@ -72,8 +77,23 @@ static void sdx55_rmnet_refill(struct mhi_device *mhi_dev, gfp_t gfp)
 		}
 		kfree_skb(skb);
 		kfree(buf);
-		return;
+		return false;
 	}
+	return true;
+}
+
+/*
+ * With both rings empty no receive event arrives, so nothing else would run
+ * the poll function that refills them.
+ */
+static void sdx55_rmnet_refill_work(struct work_struct *work)
+{
+	struct sdx55_rmnet *rmnet = container_of(to_delayed_work(work),
+						 struct sdx55_rmnet, refill_work);
+
+	local_bh_disable();
+	napi_schedule(&rmnet->napi);
+	local_bh_enable();
 }
 
 static void sdx55_rmnet_rx(struct mhi_device *mhi_dev, struct mhi_result *result)
@@ -110,15 +130,18 @@ static void sdx55_rmnet_rx(struct mhi_device *mhi_dev, struct mhi_result *result
 static int sdx55_rmnet_poll(struct napi_struct *napi, int budget)
 {
 	struct sdx55_rmnet *rmnet = container_of(napi, struct sdx55_rmnet, napi);
+	bool filled;
 	int done;
 
 	if (!budget)
 		return 0;
 	done = sdx55_mhi_poll(rmnet->mhi_dev, budget);
 	if (done >= 0) {
-		sdx55_rmnet_refill(rmnet->mhi_dev, GFP_ATOMIC);
+		filled = sdx55_rmnet_refill(rmnet->mhi_dev, GFP_ATOMIC);
 		if (rmnet->rsc_dev)
-			sdx55_rmnet_refill(rmnet->rsc_dev, GFP_ATOMIC);
+			filled &= sdx55_rmnet_refill(rmnet->rsc_dev, GFP_ATOMIC);
+		if (!filled)
+			schedule_delayed_work(&rmnet->refill_work, SDX55_RMNET_RETRY);
 	} else {
 		done = 0;
 	}
@@ -280,6 +303,7 @@ static int sdx55_rmnet_probe(struct mhi_device *mhi_dev, const struct mhi_device
 
 	rmnet = netdev_priv(netdev);
 	rmnet->mhi_dev = mhi_dev;
+	INIT_DELAYED_WORK(&rmnet->refill_work, sdx55_rmnet_refill_work);
 	SET_NETDEV_DEV(netdev, &mhi_dev->dev);
 	netif_napi_add(netdev, &rmnet->napi, sdx55_rmnet_poll);
 	dev_set_drvdata(&mhi_dev->dev, netdev);
@@ -327,6 +351,8 @@ static void sdx55_rmnet_remove(struct mhi_device *mhi_dev)
 	rmnet = netdev_priv(netdev);
 	sdx55_rmnet_netdev = NULL;
 	napi_disable(&rmnet->napi);
+	/* Only the poll function schedules it, and that no longer runs */
+	cancel_delayed_work_sync(&rmnet->refill_work);
 	unregister_netdev(netdev);
 	netif_napi_del(&rmnet->napi);
 	dev_set_drvdata(&mhi_dev->dev, NULL);
