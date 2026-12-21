@@ -3,6 +3,7 @@
 obj-$(CONFIG_MUNCH_QSEECOM)			+= qseecom/
 obj-$(CONFIG_QCOM_KGSL)				+= kgsl/
 obj-$(CONFIG_QCOM_SDE_DISPLAY)			+= qcom-sde/
+obj-$(CONFIG_DRM_PANEL_XIAOMI_MUNCH_L11R)	+= panel/panel-xiaomi-munch-l11r.o
 obj-$(CONFIG_FUEL_GAUGE_BQ27Z561_MUNCH)	+= soc/sysfs_links.o
 obj-y						+= power/qcom/ power/ti/
 obj-y						+= usbpd/
