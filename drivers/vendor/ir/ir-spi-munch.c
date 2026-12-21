@@ -59,46 +59,60 @@ struct ir_spi_data {
 	struct regulator *regulator;
 };
 
+/* Makes the buffer hold at least @length bytes. Call with the mutex held. */
+static int ir_spi_reserve(struct ir_spi_data *idata, size_t length)
+{
+	u8 *new;
+
+	if (idata->buffer && length <= idata->buffer_size)
+		return 0;
+
+	new = kmalloc(length, GFP_DMA);
+	if (!new)
+		return -ENOMEM;
+
+	kfree(idata->buffer);
+	idata->buffer = new;
+	idata->buffer_size = length;
+	return 0;
+}
+
 static ssize_t ir_spi_chardev_write(struct file *file,
 					const char __user *buffer,
 					size_t length, loff_t *offset)
 {
 	struct ir_spi_data *idata = file->private_data;
-	bool please_free = false;
+	bool one_shot = false;
 	int ret = 0;
-
-	if (idata->xfer.len && (idata->xfer.len != length))
-		return -EINVAL;
 
 	mutex_lock(&idata->mutex);
 
-	if (!idata->xfer.len) {
-		idata->buffer = kmalloc(length, GFP_DMA);
+	if (idata->xfer.len && (idata->xfer.len != length)) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
 
-		if (!idata->buffer) {
-			ret = -ENOMEM;
+	if (!idata->xfer.len) {
+		ret = ir_spi_reserve(idata, length);
+		if (ret)
 			goto out_unlock;
-		}
 
 		idata->xfer.len = length;
-		please_free = true;
+		one_shot = true;
 	}
 
 	if (copy_from_user(idata->buffer, buffer, length)) {
 		ret = -EFAULT;
-		goto out_free;
+		goto out_reset;
 	}
 	idata->xfer.tx_buf = idata->buffer;
 	dev_warn(&idata->spi->dev, "xfer.len%d buffer_size %d\n",(int)idata->xfer.len,idata->buffer_size);
 	ret = spi_sync_transfer(idata->spi, &idata->xfer, 1);
 	if (ret)
 		dev_err(&idata->spi->dev, "unable to deliver the signal\n");
-out_free:
-	if (please_free) {
-		kfree(idata->buffer);
+out_reset:
+	if (one_shot)
 		idata->xfer.len = 0;
-		idata->buffer = NULL;
-	}
 
 out_unlock:
 	mutex_unlock(&idata->mutex);
@@ -160,8 +174,6 @@ static long ir_spi_chardev_ioctl(struct file *file, unsigned int cmd,
 
 	switch (cmd) {
 		case LIRC_SET_SEND_MODE: {
-			void *new;
-
 			ret = get_user(p, (__u32 __user *) arg);
 			if (ret)
 				return ret;
@@ -180,35 +192,13 @@ static long ir_spi_chardev_ioctl(struct file *file, unsigned int cmd,
 			if (idata->nusers > 1)
 				return -EPERM;
 
-			/*
-			 * if the buffer is already allocated, reallocate it with the
-			 * desired value. If the desired value is 0, then the buffer is
-			 * freed from krealloc()
-			 */
-			if (idata->xfer.len){
-				new = krealloc(idata->buffer, p, GFP_DMA);
-				}
-			else{
-				if ((p>idata->buffer_size) || (idata->buffer == NULL)){
-					printk ("IR new malloc %d",(int)idata->xfer.len);
-					if (idata->buffer != NULL)
-					{
-						kfree (idata->buffer);
-						idata->buffer = NULL;
-					}
-					new = kmalloc(p, GFP_DMA);
-					if (!new)
-						return -ENOMEM;
-					idata->buffer = new;
-					idata->buffer_size = p;
-				}
-			}
-
 			mutex_lock(&idata->mutex);
-			idata->xfer.len = p;
+			ret = ir_spi_reserve(idata, p);
+			if (!ret)
+				idata->xfer.len = p;
 			mutex_unlock(&idata->mutex);
 
-			return 0;
+			return ret;
 		}
 	}
 
