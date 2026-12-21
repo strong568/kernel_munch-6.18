@@ -2249,6 +2249,7 @@ static void aw86927_rtp_work_routine(struct work_struct *work)
 		} else {
 			/* enter standby mode */
 			aw86927_haptic_stop(aw86927);
+			pm_relax(aw86927->dev);
 			aw_err("%s failed to enter RTP_GO status!\n", __func__);
 		}
 		aw86927->rtp_routine_on = 0;
@@ -2327,8 +2328,11 @@ irqreturn_t aw86927_irq(int irq, void *data)
 	ret = aw86927_get_irq_state(aw86927);
 	if (ret < 0)
 		return IRQ_HANDLED;
-	if (ret & AW86927_SYSINT_ERROR)
+	/* Also set when the playback is done */
+	if (ret & AW86927_SYSINT_ERROR) {
 		aw86927->rtp_routine_on = 0;
+		pm_relax(aw86927->dev);
+	}
 	if ((ret & AW86927_SYSINT_FF_AEI) && aw86927->rtp_init) {
 		aw_dbg("%s: aw86927 rtp fifo almost empty\n", __func__);
 		while ((!aw86927_haptic_rtp_get_fifo_afs(aw86927)) &&
@@ -2369,6 +2373,7 @@ irqreturn_t aw86927_irq(int irq, void *data)
 							   false);
 				aw86927->rtp_cnt = 0;
 				aw86927->rtp_init = 0;
+				pm_relax(aw86927->dev);
 				mutex_unlock(&aw86927->rtp_lock);
 				break;
 			}
