@@ -11,6 +11,7 @@ obj-$(CONFIG_TOUCHSCREEN_FOCALTECH_FT3658U)	+= input/focaltech_ft3658u.o
 obj-y						+= input/xiaomi/
 obj-$(CONFIG_TOUCHSCREEN_FOCALTECH_3658U)	+= input/focaltech_3658u/
 obj-$(CONFIG_MSM_GLOBAL_SYNX)			+= media/synx/
+obj-$(CONFIG_LEDS_QPNP_FLASH_V2)		+= leds/
 obj-$(CONFIG_FUEL_GAUGE_BQ27Z561_MUNCH)	+= soc/sysfs_links.o
 obj-y						+= power/qcom/ power/ti/
 obj-y						+= usbpd/
