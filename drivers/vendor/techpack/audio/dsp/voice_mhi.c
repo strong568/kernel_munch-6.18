@@ -7,10 +7,10 @@
 #include <linux/platform_device.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/list.h>
 #include <linux/slab.h>
 #include <linux/module.h>
-#include <linux/mhi.h>
 #include <linux/mutex.h>
 #include <dsp/voice_mhi.h>
 #include <dsp/msm_audio_ion.h>
@@ -19,6 +19,13 @@
 #include <dsp/audio_notifier.h>
 #include <ipc/apr.h>
 #include "adsp_err.h"
+/* The modem sits on the vendor SDX55 MHI bus, not on the upstream one. */
+#include "../../../sdx55/mhi/mhi.h"
+
+#define mhi_driver_register	sdx55_mhi_driver_register
+#define mhi_driver_unregister	sdx55_mhi_driver_unregister
+#define mhi_device_get_sync	sdx55_mhi_device_get_sync
+#define mhi_device_put		sdx55_mhi_device_put
 
 #define VSS_IPKTEXG_CMD_SET_MAILBOX_MEMORY_CONFIG	0x0001333B
 
@@ -339,6 +346,7 @@ static int voice_mhi_set_mailbox_memory_config(void)
 		ret = voice_mhi_lcl.async_err;
 		goto unlock;
 	}
+	pr_info("voice_mhi: ADSP mailbox configured\n");
 	ret = 0;
 unlock:
 	mutex_unlock(&voice_mhi_lcl.mutex);
@@ -353,7 +361,7 @@ static void voice_mhi_map_pcie_and_send(struct work_struct *work)
 
 	mutex_lock(&voice_mhi_lcl.mutex);
 	if (voice_mhi_lcl.mhi_dev) {
-		md = &voice_mhi_lcl.mhi_dev->dev;
+		md = voice_mhi_lcl.mhi_dev->mhi_cntrl->dev;
 	} else {
 		pr_err("%s: MHI device handle is NULL\n", __func__);
 		goto err;
@@ -362,9 +370,9 @@ static void voice_mhi_map_pcie_and_send(struct work_struct *work)
 	phys_addr = voice_mhi_lcl.dev_info.phys_addr.base;
 	mem_size = voice_mhi_lcl.dev_info.iova_pcie.size;
 	if (md) {
-		iova = dma_map_resource(md->parent, phys_addr, mem_size,
+		iova = dma_map_resource(md, phys_addr, mem_size,
 					DMA_BIDIRECTIONAL, 0);
-		if (dma_mapping_error(md->parent, iova)) {
+		if (dma_mapping_error(md, iova)) {
 			pr_err("%s: dma_mapping_error\n", __func__);
 			goto err;
 		}
@@ -432,13 +440,14 @@ static void voice_mhi_pcie_down_callback(struct mhi_device *voice_mhi_dev)
 	mutex_lock(&voice_mhi_lcl.mutex);
 
 	if (voice_mhi_lcl.mhi_dev)
-		md = &voice_mhi_lcl.mhi_dev->dev;
+		md = voice_mhi_lcl.mhi_dev->mhi_cntrl->dev;
 
 	VOICE_MHI_STATE_RESET(voice_mhi_lcl.voice_mhi_state, VOICE_MHI_SDX_UP);
 	iova = voice_mhi_lcl.dev_info.iova_pcie.base;
 
 	if (md)
-		dma_unmap_resource(md->parent, iova, PAGE_SIZE,
+		dma_unmap_resource(md, iova,
+				   voice_mhi_lcl.dev_info.iova_pcie.size,
 				   DMA_BIDIRECTIONAL, 0);
 
 	voice_mhi_lcl.mhi_dev = NULL;
@@ -507,6 +516,12 @@ static int voice_mhi_probe(struct platform_device *pdev)
 	pr_debug("%s: mem_size = %d\n", __func__, mem_size);
 
 	if (mem_size) {
+		ret = of_reserved_mem_device_init(&pdev->dev);
+		if (ret) {
+			pr_err("%s: mailbox memory init failed %d\n",
+				__func__, ret);
+			goto done;
+		}
 		ptr = dma_alloc_attrs(&pdev->dev, mem_size, &phys_addr,
 					GFP_KERNEL, DMA_ATTR_NO_KERNEL_MAPPING);
 		if (IS_ERR_OR_NULL(ptr)) {
