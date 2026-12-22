@@ -7,6 +7,7 @@
 #include <linux/compat.h>
 #include <linux/iommu.h>
 #include <linux/pm_runtime.h>
+#include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/seq_file.h>
 #include <linux/delay.h>
@@ -2638,7 +2639,7 @@ static int _kgsl_iommu_probe(struct kgsl_device *device,
 {
 	const char *cname;
 	struct property *prop;
-	u32 reg_val[2];
+	struct resource res;
 	int i = 0;
 	struct kgsl_iommu *iommu = KGSL_IOMMU_PRIV(device);
 	struct device_node *child, *iommu_node = NULL;
@@ -2646,13 +2647,13 @@ static int _kgsl_iommu_probe(struct kgsl_device *device,
 
 	memset(iommu, 0, sizeof(*iommu));
 
-	if (of_property_read_u32_array(node, "reg", reg_val, 2)) {
+	if (of_address_to_resource(node, 0, &res)) {
 		dev_err(device->dev,
 			"dt: Unable to read KGSL IOMMU register range\n");
 		return -EINVAL;
 	}
-	iommu->regstart = reg_val[0];
-	iommu->regsize = reg_val[1];
+	iommu->regstart = res.start;
+	iommu->regsize = resource_size(&res);
 
 	of_property_for_each_string(node, "clock-names", prop, cname) {
 		struct clk *c = devm_clk_get(&pdev->dev, cname);
