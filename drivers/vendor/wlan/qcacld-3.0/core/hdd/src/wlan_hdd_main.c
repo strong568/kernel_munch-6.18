@@ -5052,7 +5052,8 @@ static QDF_STATUS hdd_register_interface(struct hdd_adapter *adapter, bool rtnl_
 			}
 		}
 
-		ret = register_netdevice(dev);
+		/* cfg80211 calls us with the wiphy mutex held */
+		ret = cfg80211_register_netdevice(dev);
 		if (ret) {
 			hdd_err("register_netdevice(%s) failed, err = 0x%x",
 				dev->name, ret);
@@ -5723,7 +5724,7 @@ static void hdd_cleanup_adapter(struct hdd_context *hdd_ctx,
 
 	if (test_bit(NET_DEVICE_REGISTERED, &adapter->event_flags)) {
 		if (rtnl_held)
-			unregister_netdevice(dev);
+			cfg80211_unregister_netdevice(dev);
 		else
 			unregister_netdev(dev);
 		/*
@@ -14323,7 +14324,9 @@ static QDF_STATUS hdd_open_adapters_for_mode(struct hdd_context *hdd_ctx,
 	}
 
 	hdd_hold_rtnl_lock();
+	wiphy_lock(hdd_ctx->wiphy);
 	status = hdd_open_mode_handlers[driver_mode](hdd_ctx);
+	wiphy_unlock(hdd_ctx->wiphy);
 	hdd_release_rtnl_lock();
 
 	return status;
