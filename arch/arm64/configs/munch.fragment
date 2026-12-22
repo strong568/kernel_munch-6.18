@@ -167,6 +167,9 @@ CONFIG_QCOM_MDT_LOADER=y
 # CONFIG_VIDEO_QCOM_VENUS is not set
 CONFIG_MSM_VIDC_V4L2=y
 
+# Android groups the apps of this device with /dev/stune
+CONFIG_CGROUP_SCHEDTUNE=y
+
 # Modules are not loaded on this device: build in what the 4.19 kernel has built in
 CONFIG_ZSMALLOC=y
 CONFIG_ZRAM=y
