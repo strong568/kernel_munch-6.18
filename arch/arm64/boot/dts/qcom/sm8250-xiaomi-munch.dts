@@ -52,6 +52,9 @@
 	qcom,board-id = <0x32 0>;
 
 	aliases {
+		/* the vendor's batterysecret has the path of the fuel gauge */
+		/delete-property/ i2c16;
+		i2c4 = &i2c16;
 		serial0 = &uart6;
 	};
 
