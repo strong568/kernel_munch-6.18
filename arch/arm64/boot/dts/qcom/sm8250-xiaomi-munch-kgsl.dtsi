@@ -346,3 +346,12 @@
 		};
 	};
 };
+
+/* The upstream maps point at the upstream GPU node, which is off here. */
+&{/thermal-zones/gpu-top-thermal/cooling-maps/map0} {
+	cooling-device = <&msm_gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+};
+
+&{/thermal-zones/gpu-bottom-thermal/cooling-maps/map0} {
+	cooling-device = <&msm_gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+};
