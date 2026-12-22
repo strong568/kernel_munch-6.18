@@ -4518,13 +4518,16 @@ static ssize_t select_pdo_store(struct device *dev,
 
 	mutex_lock(&pd->swap_lock);
 
-	if (pd->verify_process)
+	if (pd->verify_process) {
+		ret = -EBUSY;
 		goto out;
+	}
 
 	/* use xiaomi pps control state machine */
 	if (pd->non_qcom_pps_ctr && pd->spec_rev == USBPD_REV_30) {
 		usbpd_info(&pd->dev,
 			"PPS is controlled by ourself, return not support\n");
+		ret = -EOPNOTSUPP;
 		goto out;
 	}
 
@@ -5372,8 +5375,10 @@ int usbpd_select_pdo(struct usbpd *pd, int pdo, int uv, int ua)
 
 	mutex_lock(&pd->swap_lock);
 
-	if (pd->verify_process)
+	if (pd->verify_process) {
+		ret = -EBUSY;
 		goto out;
+	}
 
 	if (pd->current_pr != PR_SINK) {
 		ret = -ENOTSUPP;
@@ -5395,6 +5400,7 @@ int usbpd_select_pdo(struct usbpd *pd, int pdo, int uv, int ua)
 
 	if (pdo == pd->last_pdo && uv == pd->last_uv
 			&& ua == pd->last_ua && !pd->force_update) {
+		ret = 0;
 		goto out;
 	} else {
 		pd->force_update = false;
