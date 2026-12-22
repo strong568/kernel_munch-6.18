@@ -1237,6 +1237,12 @@
 
 
 &soc {
+	smcinvoke@87900000 {
+		compatible = "qcom,smcinvoke";
+		reg = <0 0x87900000 0 0x2200000>;
+		reg-names = "secapp-region";
+	};
+
 	qseecom@82400000 {
 		compatible = "qcom,qseecom";
 		reg = <0 0x82400000 0 0x3a00000>;
