@@ -18,8 +18,7 @@ config QCOM_KGSL
 
 config QCOM_ADRENO_DEFAULT_GOVERNOR
 	string "devfreq governor for the adreno core"
-	default "simple_ondemand"
-	default "simple_ondemand"
+	default "msm-adreno-tz"
 	depends on QCOM_KGSL
 
 config QCOM_KGSL_IOMMU

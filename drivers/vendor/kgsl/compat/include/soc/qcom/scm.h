@@ -11,7 +11,11 @@ struct scm_desc {
 	u64 ret[3];
 };
 #define SCM_VAL			0
-#define SCM_ARGS(n, ...)	(n)
+#define SCM_ARGS(...)		QCOM_SCM_ARGS_4_19(__VA_ARGS__, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+/* the count, then two bits for the type of each argument */
+#define QCOM_SCM_ARGS_4_19(n, a, b, c, d, e, f, g, h, i, j, ...) \
+	(((n) & 0xf) | (a) << 4 | (b) << 6 | (c) << 8 | (d) << 10 | (e) << 12 | \
+	 (f) << 14 | (g) << 16 | (h) << 18 | (i) << 20 | (j) << 22)
 #define SCM_SIP_FNID(s, c)	(((s) << 8) | (c))
 #define TZ_SVC_SMMU_PROGRAM	0x15
 
@@ -19,10 +23,9 @@ struct scm_desc {
 #define SCM_SVC_DCVS		0xD
 #define SCM_SVC_MP		0xC
 #define SCM_SVC_PWR		0x9
-#define SCM_RW			1
-#define SCM_RO			0
+#define SCM_RW			2
+#define SCM_RO			1
 #define SCM_BUFFER		3
-#define SCM_ARGS_IMPL(n, ...)	(n)
 
 static inline bool scm_is_call_available(u32 svc, u32 cmd)
 {
