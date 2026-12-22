@@ -73,20 +73,6 @@
 
 
 
-	fingerprint {
-		compatible = "goodix,gf3626";
-
-		interrupts-extended = <&tlmm 23 IRQ_TYPE_EDGE_RISING>;
-		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
-
-		vdd-supply = <&vreg_l13a_3p0>;
-
-		pinctrl-0 = <&fp_int_default>;
-		pinctrl-names = "default";
-
-		firmware-name = "gfmun";
-	};
-
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -1350,12 +1336,32 @@
 };
 
 / {
-	bluetooth: bt_qca6390 {
-		compatible = "qca,qca6390";
+	vendor {
+		compatible = "simple-bus";
+
+		bluetooth: bt_qca6390 {
+			compatible = "qca,qca6390";
+			pinctrl-names = "default";
+			pinctrl-0 = <&bt_en_state>;
+			qca,bt-reset-gpio = <&tlmm 21 0>; /* BT_EN */
+			/* rails are kept on by qca6390-pmu (pwrseq) */
+		};
+	};
+};
+
+&soc {
+	fingerprint_goodix {
+		compatible = "goodix,gf3626";
+
+		interrupts-extended = <&tlmm 23 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&vreg_l13a_3p0>;
+
+		pinctrl-0 = <&fp_int_default>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&bt_en_state>;
-		qca,bt-reset-gpio = <&tlmm 21 0>; /* BT_EN */
-		/* rails are kept on by qca6390-pmu (pwrseq) */
+
+		firmware-name = "gfmun";
 	};
 };
 #include "munch-audio/munch-audio.dtsi"

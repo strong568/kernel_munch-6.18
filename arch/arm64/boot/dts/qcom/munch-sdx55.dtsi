@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 
 &soc {
-	mdm0: modem {
+	mdm0: qcom,mdm0 {
 		compatible = "qcom,ext-sdx55m";
 		qcom,modem-pon = <&sdx55_pon>;
 		qcom,mdm-link-info = "0306_02.01.00";
