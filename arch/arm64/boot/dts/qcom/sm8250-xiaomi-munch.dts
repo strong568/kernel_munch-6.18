@@ -195,7 +195,7 @@
 };
 
 &adsp {
-	/* stock split image from /vendor/firmware_mnt/image (firmware_class.path) */
+	/* stock split image, ueventd loads it from /vendor/firmware_mnt/image */
 	firmware-name = "adsp.mdt";
 	status = "okay";
 
@@ -756,7 +756,7 @@
 };
 
 &slpi {
-	/* stock split image from /vendor/firmware_mnt/image (firmware_class.path) */
+	/* stock split image, ueventd loads it from /vendor/firmware_mnt/image */
 	firmware-name = "slpi.mdt";
 	status = "okay";
 };
