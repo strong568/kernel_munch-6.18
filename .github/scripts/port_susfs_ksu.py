@@ -832,6 +832,172 @@ def fix_supercall_c(ksu_dir: Path):
     print(f"[SUSFS-KSU-PORT] Resolved {p} (custom_reboot_ext={has_ext}, fgp={has_fgp_init})")
 
 
+
+def fix_setuid_hook_c(ksu_dir: Path):
+    p = ksu_dir / "hook" / "setuid_hook.c"
+    rej = ksu_dir / "hook" / "setuid_hook.c.rej"
+    if not rej.exists() or not p.is_file():
+        return
+    s = p.read_text(encoding="utf-8", errors="ignore")
+    if "handle_zygote_next_setresuid" in s:
+        rej.unlink(missing_ok=True)
+        print(f"[SUSFS-KSU-PORT] {p} already has SuSFS setuid hook")
+        return
+    s = s.replace('#include "hook/tp_marker.h"\n', "")
+    new_body = """extern u32 susfs_zygote_sid;
+extern u32 susfs_zygote_next_sid;
+extern void disable_seccomp(void);
+extern struct work_struct susfs_extra_works;
+
+static inline void ksu_handle_extra_susfs_work(void)
+{
+    if (work_pending(&susfs_extra_works))
+        return;
+
+    schedule_work(&susfs_extra_works);
+}
+
+static int handle_zygote_setresuid(uid_t ruid)
+{
+    // Check if spawned process is isolated service first, and force to do umount if so
+    if (is_isolated_process(ruid)) {
+        susfs_set_current_proc_no_su();
+        susfs_set_current_proc_umounted();
+        goto do_umount;
+    }
+
+    // - Since ksu manager app uid is excluded in allow_list_arr, ksu_uid_should_umount(manager_uid)
+    //   will always return true, so explicitly check if ruid belongs to ksu manager.
+    if (likely(ksu_is_manager_appid_valid()) && unlikely(is_uid_manager(ruid))) {
+        disable_seccomp();
+        pr_info("install fd for manager: %d\\n", ruid);
+        ksu_install_fd();
+        return 0;
+    }
+
+    if (likely(is_appuid(ruid) && ksu_uid_should_umount(ruid))) {
+        susfs_set_current_proc_no_su();
+        susfs_set_current_proc_umounted();
+        goto do_umount;
+    }
+
+    if (ksu_is_allow_uid_for_current(ruid)) {
+        disable_seccomp();
+        return 0;
+    }
+
+    susfs_set_current_proc_no_su();
+    return 0;
+
+do_umount:
+    {
+        ksu_handle_umount(current_uid().val, ruid);
+        ksu_handle_extra_susfs_work();
+    }
+
+    return 0;
+}
+
+static int handle_zygote_next_setresuid(uid_t ruid)
+{
+    if (is_isolated_process(ruid)) {
+        susfs_set_current_proc_no_su();
+        susfs_set_current_proc_umounted();
+        susfs_set_current_proc_umounted_for_zygote_next();
+        goto do_susfs_work;
+    }
+
+    if (likely(ksu_is_manager_appid_valid()) && unlikely(is_uid_manager(ruid))) {
+        disable_seccomp();
+        pr_info("install fd for manager: %d\\n", ruid);
+        ksu_install_fd();
+        return 0;
+    }
+
+    if (likely(is_appuid(ruid) && ksu_uid_should_umount(ruid))) {
+        susfs_set_current_proc_no_su();
+        susfs_set_current_proc_umounted();
+        susfs_set_current_proc_umounted_for_zygote_next();
+        goto do_susfs_work;
+    }
+
+    if (ksu_is_allow_uid_for_current(ruid)) {
+        disable_seccomp();
+        return 0;
+    }
+
+    susfs_set_current_proc_no_su();
+    return 0;
+
+do_susfs_work:
+    {
+        ksu_handle_extra_susfs_work();
+    }
+
+    return 0;
+}
+
+int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid)
+{
+    uid_t cur_uid = current_uid().val;
+
+    if (cur_uid != 0)
+        return 0;
+
+    if (susfs_is_sid_equal(current_cred(), susfs_zygote_sid))
+        return handle_zygote_setresuid(ruid);
+
+    if (susfs_is_sid_equal(current_cred(), susfs_zygote_next_sid))
+        return handle_zygote_next_setresuid(ruid);
+
+    return 0;
+}"""
+    new_s, n = re.subn(
+        r"int ksu_handle_setresuid\([^)]*\)\s*\{.*?\n\}",
+        new_body,
+        s,
+        count=1,
+        flags=re.DOTALL,
+    )
+    if n:
+        p.write_text(new_s, encoding="utf-8")
+        rej.unlink(missing_ok=True)
+        print(f"[SUSFS-KSU-PORT] Resolved {p}")
+    else:
+        print(f"[SUSFS-KSU-PORT] WARNING: could not resolve {p}")
+
+
+def fix_app_profile_c(ksu_dir: Path):
+    p = ksu_dir / "policy" / "app_profile.c"
+    rej = ksu_dir / "policy" / "app_profile.c.rej"
+    if not rej.exists() or not p.is_file():
+        return
+    s = p.read_text(encoding="utf-8", errors="ignore")
+    changed = False
+    if "test_thread_flag(TIF_SECCOMP)" not in s and "    disable_seccomp();\n" in s:
+        s = s.replace(
+            "    disable_seccomp();\n",
+            "    if (likely(test_thread_flag(TIF_SECCOMP)))\n        disable_seccomp();\n",
+            1,
+        )
+        changed = True
+    s2, n = re.subn(
+        r"\n?(?:    rcu_read_lock\(\);\n)?    for_each_thread\s*\(p,\s*t\)\s*\{\n        ksu_(?:set_task_tracepoint_flag|mark_task)\([^;]+\);\n    \}\n(?:    rcu_read_unlock\(\);\n)?",
+        "\n",
+        s,
+        count=1,
+    )
+    if n:
+        s = s2
+        changed = True
+    if changed:
+        p.write_text(s, encoding="utf-8")
+        rej.unlink(missing_ok=True)
+        print(f"[SUSFS-KSU-PORT] Resolved {p}")
+    else:
+        print(f"[SUSFS-KSU-PORT] WARNING: could not resolve {p}")
+
+
 def fix_module_blacklist_c(ksu_dir: Path):
     p = ksu_dir / "feature" / "module_blacklist.c"
     if not p.is_file():
@@ -924,12 +1090,22 @@ def main():
         if not patch_path or not patch_path.is_file():
             raise SystemExit(f"ERROR: KSU tree lacks config KSU_SUSFS and patch file not provided/found: {patch_path}")
 
-        ksu_root = ksu_dir.parent
-        print(f"[SUSFS-KSU-PORT] Applying {patch_path.name} in {ksu_root} ...")
+        patch_raw = patch_path.read_bytes()
+        uses_kernel_prefix = bool(re.search(rb"^--- a/kernel/", patch_raw, re.MULTILINE))
+        if uses_kernel_prefix and ksu_dir.name != "kernel":
+            patch_cwd = ksu_dir
+            strip_arg = "-p2"
+        elif uses_kernel_prefix:
+            patch_cwd = ksu_dir.parent
+            strip_arg = "-p1"
+        else:
+            patch_cwd = ksu_dir
+            strip_arg = "-p1"
+        print(f"[SUSFS-KSU-PORT] Applying {patch_path.name} ({strip_arg}) in {patch_cwd} ...")
         with patch_path.open("rb") as pf:
             proc = subprocess.run(
-                ["patch", "-p1", "--fuzz=3", "--forward"],
-                cwd=str(ksu_root),
+                ["patch", strip_arg, "--fuzz=3", "--forward"],
+                cwd=str(patch_cwd),
                 stdin=pf,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -945,9 +1121,11 @@ def main():
         fix_pkg_observer_c(ksu_dir)
         fix_ksud_integration_c(ksu_dir)
         fix_supercall_c(ksu_dir)
+        fix_setuid_hook_c(ksu_dir)
+        fix_app_profile_c(ksu_dir)
         fix_module_blacklist_c(ksu_dir)
 
-        rejs = sorted(ksu_root.rglob("*.rej"))
+        rejs = sorted(ksu_dir.rglob("*.rej"))
         if rejs:
             print("[SUSFS-KSU-PORT] ERROR: Unresolved .rej files remain:")
             for r in rejs:
