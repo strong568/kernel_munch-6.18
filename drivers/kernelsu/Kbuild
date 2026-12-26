@@ -55,6 +55,9 @@ endif
 ifeq ($(CONFIG_KSU_DEBUG),y)
 ccflags-y += -DCONFIG_KSU_DEBUG=1
 endif
+ifeq ($(CONFIG_KSU_MULTI_MANAGER_SUPPORT),y)
+ccflags-y += -DCONFIG_KSU_MULTI_MANAGER_SUPPORT=1
+endif
 endif
 
 ccflags-y += -I$(srctree)/security/selinux -I$(srctree)/security/selinux/include

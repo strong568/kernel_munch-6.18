@@ -34,6 +34,15 @@ config KSU_DISABLE_POLICY
 	  Escalation will always use the default full root profile, and
 	  non-root handling will follow the global umount policy only.
 
+config KSU_MULTI_MANAGER_SUPPORT
+	bool "KernelSU multi-manager signature support"
+	depends on KSU && !KSU_DISABLE_MANAGER
+	default y
+	help
+	  Allow KernelSU to recognize and crown any one of multiple
+	  pre-configured manager APK signing certificate SHA-256 hashes,
+	  regardless of package name.
+
 menu "KernelSU - SUSFS"
 config KSU_SUSFS
 	bool "KernelSU addon - SUSFS"
