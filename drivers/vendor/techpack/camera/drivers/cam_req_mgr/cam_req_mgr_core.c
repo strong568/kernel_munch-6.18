@@ -2084,8 +2084,12 @@ error:
 static void __cam_req_mgr_free_link(struct cam_req_mgr_core_link *link)
 {
 	ptrdiff_t i;
+
+	/* Synchronize with cam_req_mgr_cb_add_req() when freeing in_q */
+	mutex_lock(&link->req.lock);
 	kfree(link->req.in_q);
 	link->req.in_q = NULL;
+	mutex_unlock(&link->req.lock);
 	i = link - g_links;
 	CAM_DBG(CAM_CRM, "free link index %d", i);
 	CAM_DBG(CAM_CRM, "__cam_req_mgr_free_link :%p", link);
@@ -2361,6 +2365,12 @@ static int cam_req_mgr_process_add_req(void *priv, void *data)
 	 */
 
 	mutex_lock(&link->req.lock);
+	if (!link->req.in_q) {
+		CAM_ERR(CAM_CRM, "in_q freed for link %x", add_req->link_hdl);
+		mutex_unlock(&link->req.lock);
+		rc = -EINVAL;
+		goto end;
+	}
 	idx = __cam_req_mgr_find_slot_for_req(link->req.in_q, add_req->req_id);
 	if (idx < 0) {
 		CAM_ERR(CAM_CRM,
