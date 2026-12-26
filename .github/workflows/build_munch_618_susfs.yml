@@ -4,9 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       kernel_branch:
-        description: "Nhánh mã nguồn kernel cần build"
+        description: "Nhánh mã nguồn kernel cần build (mặc định: android17-6.18)"
         required: true
         default: "android17-6.18"
+        type: choice
+        options:
+          - android17-6.18
+          - android17-6.18-bck
+          - android17-6.18-munch
+          - android17-6.18-munch-susfs
+          - port419-sde
+          - custom
+      kernel_branch_custom:
+        description: "Tên nhánh tùy chỉnh (chỉ dùng khi kernel_branch = custom)"
+        required: false
+        default: ""
         type: string
       build_mode:
         description: "Chế độ build (all-3 = song song noroot + ksu-susfs + ksu-nosusfs; single = chỉ build 1 bản theo ksu_variant & enable_susfs)"
@@ -118,6 +130,7 @@ jobs:
       date_str: ${{ steps.plan.outputs.date_str }}
       tag_name: ${{ steps.plan.outputs.tag_name }}
       effective_ksu: ${{ steps.plan.outputs.effective_ksu }}
+      kernel_branch: ${{ steps.plan.outputs.kernel_branch }}
     steps:
       - name: Generate Build Matrix & Release Tag
         id: plan
@@ -127,6 +140,18 @@ jobs:
           MODE="${{ inputs.build_mode }}"
           KSU_IN="${{ inputs.ksu_variant }}"
           SUSFS_IN="${{ inputs.enable_susfs }}"
+
+          BRANCH_CHOICE="${{ inputs.kernel_branch }}"
+          BRANCH_CUSTOM="${{ inputs.kernel_branch_custom }}"
+          if [ "$BRANCH_CHOICE" = "custom" ]; then
+            if [ -z "$BRANCH_CUSTOM" ]; then
+              echo "::error::kernel_branch=custom nhưng kernel_branch_custom đang trống."
+              exit 1
+            fi
+            KERNEL_BRANCH="$BRANCH_CUSTOM"
+          else
+            KERNEL_BRANCH="$BRANCH_CHOICE"
+          fi
 
           if [ "$MODE" = "all-3" ]; then
             EFF_KSU="$KSU_IN"
@@ -159,7 +184,9 @@ jobs:
           echo "date_str=$DATE_STR" >> "$GITHUB_OUTPUT"
           echo "tag_name=munch-6.18-${DATE_STR}" >> "$GITHUB_OUTPUT"
           echo "effective_ksu=$EFF_KSU" >> "$GITHUB_OUTPUT"
+          echo "kernel_branch=$KERNEL_BRANCH" >> "$GITHUB_OUTPUT"
           echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
+          echo "Selected kernel branch: $KERNEL_BRANCH"
           echo "Planned build matrix: $MATRIX_JSON"
 
   build:
@@ -197,7 +224,7 @@ jobs:
       - name: Checkout Kernel Source (Shallow Clone)
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.kernel_branch }}
+          ref: ${{ needs.prepare_matrix.outputs.kernel_branch }}
           fetch-depth: 1
           path: kernel
 
@@ -221,7 +248,7 @@ jobs:
           VARIANT="${{ matrix.ksu_variant }}"
           ENABLE_SUSFS="${{ matrix.enable_susfs }}"
           CUSTOM_REF="${{ inputs.ksu_ref }}"
-          echo "Selected edition=${{ matrix.edition }} | KSU variant=$VARIANT (ref: $CUSTOM_REF) | enable_susfs=$ENABLE_SUSFS"
+          echo "Selected edition=${{ matrix.edition }} | KSU variant=$VARIANT (ref: $CUSTOM_REF) | enable_susfs=$ENABLE_SUSFS | branch=${{ needs.prepare_matrix.outputs.kernel_branch }}"
 
           clean_existing_ksu() {
             rm -rf KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU FinaSU drivers/kernelsu
@@ -235,7 +262,9 @@ jobs:
                 mkdir -p "$GITHUB_WORKSPACE/mm_bak"
                 cp drivers/kernelsu/manager/apk_sign.c "$GITHUB_WORKSPACE/mm_bak/apk_sign.c"
                 cp drivers/kernelsu/manager/throne_tracker.c "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c"
-                if git fetch --depth=1 origin android17-6.18 2>/dev/null; then
+                if git fetch --depth=1 origin android17-6.18 2>/dev/null \
+                  && git cat-file -e FETCH_HEAD:drivers/kernelsu/Kconfig 2>/dev/null \
+                  && ! git show FETCH_HEAD:drivers/kernelsu/Kconfig | grep -Eq '^config[[:space:]]+KSU_SUSFS\b'; then
                   rm -rf drivers/kernelsu
                   git checkout FETCH_HEAD -- drivers/kernelsu
                 else
@@ -817,7 +846,20 @@ jobs:
             fi
           fi
 
-          python3 .github/scripts/port_susfs_ksu.py "$KSU_REAL" "$(pwd)" "$KSU_PATCH"
+          # Lấy port_susfs_ksu.py từ nhánh hiện tại; nếu không có (do chỉ để ở nhánh mặc định) thì lấy từ nhánh chạy workflow
+          PORT_SCRIPT=".github/scripts/port_susfs_ksu.py"
+          if [ ! -f "$PORT_SCRIPT" ]; then
+            echo "Không thấy $PORT_SCRIPT trên nhánh build, lấy từ nhánh workflow (${{ github.ref_name }})..."
+            git fetch --depth=1 origin "${{ github.ref_name }}" 2>/dev/null || true
+            if git show "FETCH_HEAD:.github/scripts/port_susfs_ksu.py" > "$GITHUB_WORKSPACE/port_susfs_ksu.py" 2>/dev/null; then
+              PORT_SCRIPT="$GITHUB_WORKSPACE/port_susfs_ksu.py"
+            else
+              echo "::error::Không tìm thấy .github/scripts/port_susfs_ksu.py trên cả nhánh build lẫn nhánh workflow (${{ github.ref_name }})"
+              exit 1
+            fi
+          fi
+
+          python3 "$PORT_SCRIPT" "$KSU_REAL" "$(pwd)" "$KSU_PATCH"
 
           # Đảm bảo không còn double-srctree sau khi áp patch Kbuild
           python3 - "$KSU_REAL" << 'PYEOF'
@@ -1511,6 +1553,7 @@ jobs:
 
           TAG="${{ needs.prepare_matrix.outputs.tag_name }}"
           EFF_KSU="${{ needs.prepare_matrix.outputs.effective_ksu }}"
+          KERNEL_BRANCH="${{ needs.prepare_matrix.outputs.kernel_branch }}"
           BUILD_MODE="${{ inputs.build_mode }}"
 
           ASSETS=()
@@ -1558,7 +1601,7 @@ jobs:
           NOTES_FILE="$GITHUB_WORKSPACE/release_notes.md"
           {
             echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
-            echo "- **Branch:** \`${{ inputs.kernel_branch }}\`"
+            echo "- **Branch:** \`${KERNEL_BRANCH}\`"
             echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
             echo "- **KSU Engine:** \`${EFF_KSU}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)"
             echo "- **NoMount:** \`${{ inputs.enable_nomount }}\` | **LTO:** \`${{ inputs.lto_mode }}\`"
@@ -1588,7 +1631,7 @@ jobs:
           echo "Publishing release $TAG with ${#ASSETS[@]} assets (${KERNEL_COUNT} kernels + ${APK_COUNT} APKs)..."
           gh release create "$TAG" \
             -R "$GITHUB_REPOSITORY" \
-            --target "${{ inputs.kernel_branch }}" \
+            --target "$KERNEL_BRANCH" \
             "${ASSETS[@]}" \
             --title "$REL_TITLE" \
             --notes-file "$NOTES_FILE"
