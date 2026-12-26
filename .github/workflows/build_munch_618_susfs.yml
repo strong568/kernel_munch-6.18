@@ -1,0 +1,534 @@
+name: Build POCO F4 (munch) Kernel 6.18 + SuSFS
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: "Nhánh mã nguồn kernel cần build"
+        required: true
+        default: "android17-6.18"
+        type: string
+      base_defconfig:
+        description: "Defconfig nền (mặc định gki_defconfig)"
+        required: true
+        default: "gki_defconfig"
+        type: string
+      enable_munch_camera:
+        description: "Ghép thêm munch-camera.fragment"
+        required: true
+        default: true
+        type: boolean
+      ksu_variant:
+        description: "Engine KernelSU"
+        required: true
+        default: "keep-intree"
+        type: choice
+        options:
+          - keep-intree
+          - sukisu-ultra
+          - resukisu
+          - ksu-next
+          - bakasu
+          - official-ksu
+          - none
+      enable_susfs:
+        description: "Tích hợp SuSFS (tự dò nhánh 6.18 trên susfs4ksu)"
+        required: true
+        default: true
+        type: boolean
+      susfs_repo:
+        description: "Repo nguồn SuSFS"
+        required: true
+        default: "https://gitlab.com/simonpunk/susfs4ksu.git"
+        type: string
+      susfs_branch:
+        description: "Nhánh SuSFS ('auto' = ưu tiên gki-android17-6.18 -> *6.18* -> gki-android16-6.12)"
+        required: true
+        default: "auto"
+        type: string
+      enable_nomount:
+        description: "Tích hợp NoMount (dev branch)"
+        required: true
+        default: false
+        type: boolean
+      lto_mode:
+        description: "Chế độ LTO (config gốc là none)"
+        required: true
+        default: "none"
+        type: choice
+        options:
+          - none
+          - thin
+      disable_debug_btf:
+        description: "Tắt DWARF5/BTF để tránh lỗi pahole 1.32 và tiết kiệm ổ cứng CI"
+        required: true
+        default: true
+        type: boolean
+      publish_release:
+        description: "Tự động tạo GitHub Release sau khi build xong"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  ARCH: arm64
+  SUBARCH: arm64
+  KBUILD_BUILD_USER: strong568
+  KBUILD_BUILD_HOST: github-actions
+
+jobs:
+  build:
+    name: Build ACK 6.18 (munch)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Free Runner Disk Space
+        run: |
+          echo "Disk space before cleanup:"
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            "$AGENT_TOOLSDIRECTORY" || true
+          echo "Disk space after cleanup:"
+          df -h
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            bc bison build-essential ccache cpio curl device-tree-compiler \
+            dwarves flex git jq libelf-dev libssl-dev lz4 pahole python3 \
+            rsync unzip xz-utils zip zstd
+
+      - name: Checkout Kernel Source (Shallow Clone)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.kernel_branch }}
+          fetch-depth: 1
+          path: kernel
+
+      - name: Setup Neutron Clang Toolchain
+        run: |
+          set -eo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/toolchain"
+          cd "$GITHUB_WORKSPACE/toolchain"
+          curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
+          chmod +x antman
+          ./antman -S=latest
+          ./antman --patch=glibc
+          echo "$GITHUB_WORKSPACE/toolchain/bin" >> "$GITHUB_PATH"
+          "$GITHUB_WORKSPACE/toolchain/bin/clang" --version
+          "$GITHUB_WORKSPACE/toolchain/bin/ld.lld" --version
+
+      - name: Setup KernelSU Engine (${{ inputs.ksu_variant }})
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          VARIANT="${{ inputs.ksu_variant }}"
+          echo "Selected KSU variant: $VARIANT"
+
+          clean_existing_ksu() {
+            rm -rf KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU drivers/kernelsu
+            sed -i '/kernelsu/d' drivers/Kconfig drivers/Makefile || true
+          }
+
+          case "$VARIANT" in
+            keep-intree)
+              echo "Keeping existing in-tree KernelSU."
+              ;;
+            none)
+              clean_existing_ksu
+              ;;
+            sukisu-ultra)
+              clean_existing_ksu
+              if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+                curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s susfs-main \
+                  || curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s main
+              else
+                curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s main
+              fi
+              ;;
+            resukisu)
+              clean_existing_ksu
+              curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -s main
+              ;;
+            ksu-next)
+              clean_existing_ksu
+              if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+                curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next-susfs \
+                  || curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+              else
+                curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+              fi
+              ;;
+            bakasu)
+              clean_existing_ksu
+              curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main
+              ;;
+            official-ksu)
+              clean_existing_ksu
+              curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s main
+              ;;
+          esac
+
+      - name: Integrate SuSFS
+        if: ${{ inputs.enable_susfs }}
+        id: susfs
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          SUSFS_REPO="${{ inputs.susfs_repo }}"
+          REQ_BRANCH="${{ inputs.susfs_branch }}"
+
+          if [ "$REQ_BRANCH" = "auto" ]; then
+            HEADS=$(git ls-remote --heads "$SUSFS_REPO" | awk '{print $2}' | sed 's|refs/heads/||')
+            echo "Available susfs4ksu branches:"
+            echo "$HEADS"
+
+            if echo "$HEADS" | grep -qx "gki-android17-6.18"; then
+              TARGET_BRANCH="gki-android17-6.18"
+            elif echo "$HEADS" | grep -q "6\.18"; then
+              TARGET_BRANCH=$(echo "$HEADS" | grep "6\.18" | head -n 1)
+            elif echo "$HEADS" | grep -qx "gki-android16-6.12"; then
+              TARGET_BRANCH="gki-android16-6.12"
+              echo "::warning::Chưa có nhánh 6.18 trên susfs4ksu, tự lùi về gki-android16-6.12 (có thể phát sinh .rej)."
+            else
+              TARGET_BRANCH=$(echo "$HEADS" | grep "^gki-" | sort -V | tail -n 1)
+            fi
+          else
+            TARGET_BRANCH="$REQ_BRANCH"
+          fi
+
+          echo "Using SuSFS branch: $TARGET_BRANCH"
+          git clone --depth=1 -b "$TARGET_BRANCH" "$SUSFS_REPO" "$GITHUB_WORKSPACE/susfs4ksu"
+
+          cp -rv "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/fs/"* fs/
+          cp -rv "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/include/linux/"* include/linux/
+
+          SUSFS_VER=$(grep -Eo 'SUSFS_VERSION[[:space:]]+"[^"]+"' include/linux/susfs.h | head -n 1 | cut -d'"' -f2 || echo "unknown")
+          echo "susfs_ver=$SUSFS_VER" >> "$GITHUB_OUTPUT"
+          echo "susfs_branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "Detected SuSFS version: $SUSFS_VER"
+
+          KERNEL_PATCH=$(find "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches" -maxdepth 1 -name "50_add_susfs_in_gki-*.patch" | head -n 1)
+          if [ -z "$KERNEL_PATCH" ]; then
+            echo "::error::Không tìm thấy 50_add_susfs_in_gki-*.patch trong $TARGET_BRANCH"
+            exit 1
+          fi
+
+          echo "Applying kernel patch: $KERNEL_PATCH"
+          PATCH_FAILED=0
+          patch -p1 --fuzz=3 --forward < "$KERNEL_PATCH" || PATCH_FAILED=1
+
+          KSU_DIR=""
+          for d in KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU drivers/kernelsu; do
+            if [ -d "$d" ] || [ -L "$d" ]; then
+              KSU_DIR=$(readlink -f "$d")
+              break
+            fi
+          done
+
+          KSU_PATCH=$(find "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/KernelSU" -maxdepth 1 -name "10_enable_susfs_for_ksu.patch" 2>/dev/null | head -n 1 || true)
+          if [ -n "$KSU_DIR" ] && [ -n "$KSU_PATCH" ]; then
+            if grep -rq "CONFIG_KSU_SUSFS" "$KSU_DIR"; then
+              echo "KSU tree ($KSU_DIR) already has native SuSFS support, skipping 10_enable_susfs_for_ksu.patch."
+            else
+              echo "Applying KSU SuSFS patch in $KSU_DIR"
+              (cd "$KSU_DIR" && patch -p1 --fuzz=3 --forward < "$KSU_PATCH") || PATCH_FAILED=1
+            fi
+          fi
+
+          REJ_FILES=$(find . -name "*.rej" || true)
+          if [ -n "$REJ_FILES" ] || [ "$PATCH_FAILED" -ne 0 ]; then
+            mkdir -p "$GITHUB_WORKSPACE/susfs_rejects"
+            for f in $REJ_FILES; do
+              echo "=== REJECT: $f ==="
+              cat "$f"
+              cp --parents "$f" "$GITHUB_WORKSPACE/susfs_rejects/"
+            done
+            echo "has_rejects=true" >> "$GITHUB_OUTPUT"
+            echo "::error::SuSFS patch có hunk bị reject trên 6.18.39. Tải artifact 'susfs-rejects' để xem chi tiết."
+            exit 1
+          fi
+
+      - name: Upload SuSFS Rejects on Failure
+        if: failure() && steps.susfs.outputs.has_rejects == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: susfs-rejects
+          path: susfs_rejects/
+
+      - name: Integrate NoMount (Optional)
+        if: ${{ inputs.enable_nomount }}
+        working-directory: kernel
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash || true
+
+      - name: Configure Kernel (.config via merge_config.sh)
+        id: cfg
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          mkdir -p out
+
+          BASE_CFG="arch/arm64/configs/${{ inputs.base_defconfig }}"
+          MUNCH_FRAG="arch/arm64/configs/munch.fragment"
+          CAM_FRAG="arch/arm64/configs/munch-camera.fragment"
+
+          for f in "$BASE_CFG" "$MUNCH_FRAG"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Không tìm thấy tệp cấu hình bắt buộc: $f"
+              ls -la arch/arm64/configs/
+              exit 1
+            fi
+          done
+
+          FRAGMENTS=("$BASE_CFG" "$MUNCH_FRAG")
+          if [ "${{ inputs.enable_munch_camera }}" = "true" ]; then
+            if [ -f "$CAM_FRAG" ]; then
+              FRAGMENTS+=("$CAM_FRAG")
+            else
+              echo "::warning::Không tìm thấy $CAM_FRAG, bỏ qua fragment camera."
+            fi
+          fi
+
+          echo "Merging config fragments: ${FRAGMENTS[*]}"
+          bash ./scripts/kconfig/merge_config.sh -m -O out "${FRAGMENTS[@]}"
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          # Tắt WERROR để tránh gãy build khi áp patch KSU/SuSFS, giữ IKCONFIG
+          ./scripts/config --file out/.config \
+            --disable WERROR \
+            --enable IKCONFIG \
+            --enable IKCONFIG_PROC
+
+          if [ "${{ inputs.disable_debug_btf }}" = "true" ]; then
+            ./scripts/config --file out/.config \
+              --disable DEBUG_INFO_BTF \
+              --disable DEBUG_INFO_BTF_MODULES \
+              --disable DEBUG_INFO_DWARF5 \
+              --enable DEBUG_INFO_NONE
+          fi
+
+          if [ "${{ inputs.lto_mode }}" = "thin" ]; then
+            ./scripts/config --file out/.config \
+              --disable LTO_NONE \
+              --enable LTO_CLANG_THIN
+          else
+            ./scripts/config --file out/.config \
+              --enable LTO_NONE \
+              --disable LTO_CLANG_THIN \
+              --disable LTO_CLANG_FULL
+          fi
+
+          if [ "${{ inputs.ksu_variant }}" != "none" ]; then
+            ./scripts/config --file out/.config \
+              --enable KSU \
+              --enable KSU_MULTI_MANAGER_SUPPORT
+          else
+            ./scripts/config --file out/.config --disable KSU
+          fi
+
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            ./scripts/config --file out/.config \
+              --enable KSU_SUSFS \
+              --enable KSU_SUSFS_SUS_PATH \
+              --enable KSU_SUSFS_SUS_MOUNT \
+              --enable KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
+              --enable KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
+              --enable KSU_SUSFS_SUS_KSTAT \
+              --enable KSU_SUSFS_TRY_UMOUNT \
+              --enable KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
+              --enable KSU_SUSFS_SPOOF_UNAME \
+              --enable KSU_SUSFS_ENABLE_LOG \
+              --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              --enable KSU_SUSFS_OPEN_REDIRECT \
+              --enable KSU_SUSFS_SUS_MAP
+          fi
+
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            ./scripts/config --file out/.config --enable FS_NOMOUNT
+          fi
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          echo "=== Active KSU / SuSFS / NoMount / Munch configs ==="
+          grep -E "^CONFIG_(KSU|SUSFS|FS_NOMOUNT|LTO|WERROR|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL|QCOM_SDE_DISPLAY)" out/.config || true
+
+      - name: Compile Kernel (Image, DTB, DTBO)
+        id: compile
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          make -j"$(nproc)" O=out \
+            ARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            Image dtbs
+
+          KVER=$(cat out/include/config/kernel.release)
+          echo "kver=$KVER" >> "$GITHUB_OUTPUT"
+          echo "Built kernel release: $KVER"
+
+          ls -lh out/arch/arm64/boot/Image
+
+          # Tìm hoặc chọn DTB của munch / sm8250
+          if [ -f out/arch/arm64/boot/dtb ]; then
+            cp out/arch/arm64/boot/dtb "$GITHUB_WORKSPACE/dtb"
+          else
+            DTB_FILE=$(find out/arch/arm64/boot/dts -type f -iname "*munch*.dtb" | head -n 1 || true)
+            if [ -z "$DTB_FILE" ]; then
+              DTB_FILE=$(find out/arch/arm64/boot/dts -type f -iname "*sm8250*.dtb" | head -n 1 || true)
+            fi
+            if [ -z "$DTB_FILE" ]; then
+              echo "::error::Không tìm thấy tệp .dtb của munch/sm8250 trong out/arch/arm64/boot/dts"
+              find out/arch/arm64/boot/dts -name "*.dtb"
+              exit 1
+            fi
+            echo "Selected DTB: $DTB_FILE"
+            cp "$DTB_FILE" "$GITHUB_WORKSPACE/dtb"
+          fi
+
+          # Tìm hoặc đóng gói dtbo.img
+          if [ -f out/arch/arm64/boot/dtbo.img ]; then
+            cp out/arch/arm64/boot/dtbo.img "$GITHUB_WORKSPACE/dtbo.img"
+          else
+            mapfile -t DTBO_ARRAY < <(find out/arch/arm64/boot/dts -type f -iname "*munch*.dtbo" | sort)
+            if [ "${#DTBO_ARRAY[@]}" -eq 0 ]; then
+              mapfile -t DTBO_ARRAY < <(find out/arch/arm64/boot/dts -type f -name "*.dtbo" | sort)
+            fi
+            if [ "${#DTBO_ARRAY[@]}" -eq 0 ]; then
+              echo "::error::Không tìm thấy tệp .dtbo để tạo dtbo.img"
+              exit 1
+            fi
+            echo "Packing dtbo.img from:"
+            printf '  %s\n' "${DTBO_ARRAY[@]}"
+            curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+/refs/heads/main/utils/src/mkdtboimg.py?format=TEXT" \
+              | base64 -d > "$GITHUB_WORKSPACE/mkdtboimg.py"
+            python3 "$GITHUB_WORKSPACE/mkdtboimg.py" create "$GITHUB_WORKSPACE/dtbo.img" --page_size=4096 "${DTBO_ARRAY[@]}"
+          fi
+
+          ls -lh out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/dtb" "$GITHUB_WORKSPACE/dtbo.img"
+
+      - name: Package AnyKernel3 Zip
+        id: pkg
+        run: |
+          set -eo pipefail
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "$GITHUB_WORKSPACE/AnyKernel3"
+          cd "$GITHUB_WORKSPACE/AnyKernel3"
+          rm -rf .git README.md anykernel.sh modules patch ramdisk
+
+          KVER="${{ steps.compile.outputs.kver }}"
+          KSU_TAG="${{ inputs.ksu_variant }}"
+          SUSFS_VER="${{ steps.susfs.outputs.susfs_ver }}"
+          DATE_STR=$(date -u +"%Y%m%d-%H%M")
+
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | ${KSU_TAG} + SuSFS-${SUSFS_VER}"
+            ZIP_NAME="POCOF4-${KVER}-${KSU_TAG}-SuSFS-${SUSFS_VER}-${DATE_STR}.zip"
+          else
+            LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | ${KSU_TAG}"
+            ZIP_NAME="POCOF4-${KVER}-${KSU_TAG}-${DATE_STR}.zip"
+          fi
+
+          cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" ./Image
+          cp "$GITHUB_WORKSPACE/dtb" ./dtb
+          cp "$GITHUB_WORKSPACE/dtbo.img" ./dtbo.img
+
+          cat << EOF > anykernel.sh
+          ### AnyKernel3 script for ACK 6.18 on the POCO F4 (munch)
+          ## AnyKernel3 by osm0sis @ xda-developers
+
+          properties() { '
+          kernel.string=${LABEL}
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=munch
+          device.name2=munchin
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          ## boot: Image, the ramdisk of the slot stays
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          SLOT_SELECT=active;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=0;
+          NO_MAGISK_CHECK=1;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+
+          ## vendor_boot: dtb, the ramdisk of the slot stays
+          BLOCK=vendor_boot;
+          reset_ak;
+
+          split_boot;
+          # the command line of the stock kernel has a bounce buffer of 4 MiB only
+          patch_cmdline "swiotlb=2048" "";
+          patch_cmdline "panic=5" "panic=5";
+          # debug switches of older zips of this kernel
+          patch_cmdline "nmi_watchdog=panic" "";
+          patch_cmdline "sysctl.kernel.softlockup_panic=1" "";
+          flash_boot;
+
+          ## dtbo
+          flash_generic dtbo;
+          EOF
+
+          zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" . -x "*.git*"
+          sha256sum "$GITHUB_WORKSPACE/$ZIP_NAME" > "$GITHUB_WORKSPACE/${ZIP_NAME}.sha256"
+
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "tag_name=munch-6.18-${DATE_STR}" >> "$GITHUB_OUTPUT"
+          ls -lh "$GITHUB_WORKSPACE/$ZIP_NAME"
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.zip_name }}
+          path: |
+            ${{ steps.pkg.outputs.zip_name }}
+            ${{ steps.pkg.outputs.zip_name }}.sha256
+            kernel/out/.config
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.pkg.outputs.tag_name }}"
+          ZIP="${{ steps.pkg.outputs.zip_name }}"
+          gh release create "$TAG" \
+            "$GITHUB_WORKSPACE/$ZIP" \
+            "$GITHUB_WORKSPACE/${ZIP}.sha256" \
+            --title "POCO F4 (munch) ${{ steps.compile.outputs.kver }} (${{ inputs.ksu_variant }})" \
+            --notes "$(cat <<EOF
+          **Kernel:** \`${{ steps.compile.outputs.kver }}\`
+          **Branch:** \`${{ inputs.kernel_branch }}\`
+          **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`
+          **KSU Engine:** \`${{ inputs.ksu_variant }}\`
+          **SuSFS:** \`${{ inputs.enable_susfs }}\` (\`${{ steps.susfs.outputs.susfs_ver || 'N/A' }}\` / branch \`${{ steps.susfs.outputs.susfs_branch || 'N/A' }}\`)
+          **NoMount:** \`${{ inputs.enable_nomount }}\`
+          **LTO:** \`${{ inputs.lto_mode }}\`
+
+          > Sao lưu 3 phân vùng \`boot\`, \`vendor_boot\`, \`dtbo\` trước khi flash.
+          EOF
+          )"
