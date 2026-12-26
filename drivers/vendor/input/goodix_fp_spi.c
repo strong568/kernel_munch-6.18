@@ -153,9 +153,10 @@ static void gf_sendnlmsg(u8 event)
 {
 	struct sk_buff *skb;
 	struct nlmsghdr *nlh;
+	u32 pid = READ_ONCE(nl_pid);
 	int ret;
 
-	if (!nl_sk || !nl_pid)
+	if (!nl_sk || !pid)
 		return;
 
 	skb = nlmsg_new(MAX_NL_MSG_LEN, GFP_KERNEL);
@@ -173,7 +174,7 @@ static void gf_sendnlmsg(u8 event)
 	NETLINK_CB(skb).portid = 0;
 	NETLINK_CB(skb).dst_group = 0;
 
-	ret = netlink_unicast(nl_sk, skb, nl_pid, MSG_DONTWAIT);
+	ret = netlink_unicast(nl_sk, skb, pid, MSG_DONTWAIT);
 	if (ret < 0)
 		pr_err("failed to send netlink event to user space: %d\n", ret);
 }
@@ -181,11 +182,13 @@ static void gf_sendnlmsg(u8 event)
 static void gf_nl_data_ready(struct sk_buff *skb)
 {
 	struct nlmsghdr *nlh;
+	u32 pid;
 
 	if (skb->len >= nlmsg_total_size(0)) {
 		nlh = nlmsg_hdr(skb);
-		nl_pid = nlh->nlmsg_pid;
-		pr_debug("HAL netlink pid %u registered\n", nl_pid);
+		pid = NETLINK_CB(skb).portid ?: nlh->nlmsg_pid;
+		WRITE_ONCE(nl_pid, pid);
+		pr_debug("HAL netlink pid %u registered\n", pid);
 	}
 }
 
@@ -348,17 +351,15 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	if (_IOC_TYPE(cmd) != GF_IOC_MAGIC)
 		return -ENODEV;
 
-	if (!gf_dev->device_available &&
-	    cmd != GF_IOC_ENABLE_POWER && cmd != GF_IOC_DISABLE_POWER) {
-		dev_dbg(gf_dev->dev,
-			"cmd %d, but sensor is powered off currently\n",
-			_IOC_NR(cmd));
-		return -ENODEV;
-	}
-
 	switch (cmd) {
 	case GF_IOC_INIT:
 		dev_dbg(gf_dev->dev, "GF_IOC_INIT\n");
+		mutex_lock(&gf_dev->lock);
+		if (!gf_dev->device_available) {
+			mutex_unlock(&gf_dev->lock);
+			return -ENODEV;
+		}
+		mutex_unlock(&gf_dev->lock);
 		if (copy_to_user((void __user *)arg, &netlink_route,
 				 sizeof(u8)))
 			retval = -EFAULT;
@@ -368,25 +369,43 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case GF_IOC_ENTER_SLEEP_MODE:
 	case GF_IOC_GET_FW_INFO:
 	case GF_IOC_REMOVE:
+	case GF_IOC_ENABLE_SPI_CLK:
+	case GF_IOC_DISABLE_SPI_CLK:
+		/* SPI clocks are owned by the secure world */
+		mutex_lock(&gf_dev->lock);
+		if (!gf_dev->device_available)
+			retval = -ENODEV;
+		mutex_unlock(&gf_dev->lock);
 		break;
 
 	case GF_IOC_DISABLE_IRQ:
 		dev_dbg(gf_dev->dev, "GF_IOC_DISABLE_IRQ\n");
 		mutex_lock(&gf_dev->lock);
-		gf_disable_irq(gf_dev);
+		if (!gf_dev->device_available)
+			retval = -ENODEV;
+		else
+			gf_disable_irq(gf_dev);
 		mutex_unlock(&gf_dev->lock);
 		break;
 
 	case GF_IOC_ENABLE_IRQ:
 		dev_dbg(gf_dev->dev, "GF_IOC_ENABLE_IRQ\n");
 		mutex_lock(&gf_dev->lock);
-		gf_enable_irq(gf_dev);
+		if (!gf_dev->device_available)
+			retval = -ENODEV;
+		else
+			gf_enable_irq(gf_dev);
 		mutex_unlock(&gf_dev->lock);
 		break;
 
 	case GF_IOC_RESET:
 		dev_dbg(gf_dev->dev, "GF_IOC_RESET\n");
-		gf_hw_reset(gf_dev, 3);
+		mutex_lock(&gf_dev->lock);
+		if (!gf_dev->device_available || !gf_dev->reset_gpiod)
+			retval = -ENODEV;
+		else
+			gf_hw_reset(gf_dev, 3);
+		mutex_unlock(&gf_dev->lock);
 		break;
 
 	case GF_IOC_INPUT_KEY_EVENT:
@@ -395,7 +414,12 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			retval = -EFAULT;
 			break;
 		}
-		gf_kernel_key_input(gf_dev, &gf_key);
+		mutex_lock(&gf_dev->lock);
+		if (!gf_dev->device_available)
+			retval = -ENODEV;
+		else
+			gf_kernel_key_input(gf_dev, &gf_key);
+		mutex_unlock(&gf_dev->lock);
 		break;
 
 	case GF_IOC_NAV_EVENT:
@@ -405,12 +429,12 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			retval = -EFAULT;
 			break;
 		}
-		gf_nav_event_input(gf_dev, nav_event);
-		break;
-
-	case GF_IOC_ENABLE_SPI_CLK:
-	case GF_IOC_DISABLE_SPI_CLK:
-		/* SPI clocks are owned by the secure world */
+		mutex_lock(&gf_dev->lock);
+		if (!gf_dev->device_available)
+			retval = -ENODEV;
+		else
+			gf_nav_event_input(gf_dev, nav_event);
+		mutex_unlock(&gf_dev->lock);
 		break;
 
 	case GF_IOC_ENABLE_POWER:
@@ -419,14 +443,19 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		 * The supply is enabled on open; downstream only toggled
 		 * an optional power GPIO here that this platform lacks.
 		 */
-		if (!gf_dev->device_available)
+		mutex_lock(&gf_dev->lock);
+		if (!gf_dev->device_available) {
 			usleep_range(10000, 11000);
-		gf_dev->device_available = true;
+			gf_dev->device_available = true;
+		}
+		mutex_unlock(&gf_dev->lock);
 		break;
 
 	case GF_IOC_DISABLE_POWER:
 		dev_dbg(gf_dev->dev, "GF_IOC_DISABLE_POWER\n");
+		mutex_lock(&gf_dev->lock);
 		gf_dev->device_available = false;
+		mutex_unlock(&gf_dev->lock);
 		break;
 
 	case GF_IOC_CHIP_INFO:
@@ -434,9 +463,14 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			retval = -EFAULT;
 			break;
 		}
-		dev_dbg(gf_dev->dev,
-			"chip info: vendor 0x%x, mode 0x%x, operation 0x%x\n",
-			info.vendor_id, info.mode, info.operation);
+		mutex_lock(&gf_dev->lock);
+		if (!gf_dev->device_available)
+			retval = -ENODEV;
+		mutex_unlock(&gf_dev->lock);
+		if (!retval)
+			dev_dbg(gf_dev->dev,
+				"chip info: vendor 0x%x, mode 0x%x, operation 0x%x\n",
+				info.vendor_id, info.mode, info.operation);
 		break;
 
 	default:
@@ -466,6 +500,18 @@ static int gf_open(struct inode *inode, struct file *filp)
 		goto err_unlock;
 	}
 
+	/*
+	 * The FPC sensor of other phones is on the same pin, so take it only now.
+	 * Hold the sensor in reset until the supply stabilizes, then pulse reset.
+	 */
+	gf_dev->reset_gpiod = gpiod_get(gf_dev->dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(gf_dev->reset_gpiod)) {
+		rc = PTR_ERR(gf_dev->reset_gpiod);
+		gf_dev->reset_gpiod = NULL;
+		dev_err(gf_dev->dev, "failed to get reset GPIO: %d\n", rc);
+		goto err_unlock;
+	}
+
 	rc = regulator_set_load(gf_dev->vdd, GF_VREG_LOAD_UA);
 	if (rc < 0)
 		dev_warn(gf_dev->dev, "failed to set vdd load: %d\n", rc);
@@ -473,11 +519,9 @@ static int gf_open(struct inode *inode, struct file *filp)
 	rc = regulator_enable(gf_dev->vdd);
 	if (rc) {
 		dev_err(gf_dev->dev, "failed to enable vdd: %d\n", rc);
-		goto err_unlock;
+		goto err_gpio;
 	}
-
-	/* Hold the sensor in reset until the HAL issues GF_IOC_RESET */
-	gpiod_set_value_cansleep(gf_dev->reset_gpiod, 1);
+	usleep_range(1000, 2000);
 
 	rc = request_threaded_irq(gf_dev->irq, NULL, gf_irq,
 				  IRQF_TRIGGER_RISING | IRQF_ONESHOT,
@@ -492,6 +536,13 @@ static int gf_open(struct inode *inode, struct file *filp)
 	gf_dev->irq_enabled = true;
 	gf_disable_irq(gf_dev);
 
+	/*
+	 * Match goodix/gf_spi.c: release reset once powered so HALs that do
+	 * not send GF_IOC_ENABLE_POWER / GF_IOC_RESET first still work.
+	 */
+	gf_hw_reset(gf_dev, 3);
+
+	gf_dev->device_available = true;
 	gf_dev->opened = true;
 	filp->private_data = gf_dev;
 	mutex_unlock(&gf_dev->lock);
@@ -503,6 +554,10 @@ static int gf_open(struct inode *inode, struct file *filp)
 
 err_vdd:
 	regulator_disable(gf_dev->vdd);
+err_gpio:
+	regulator_set_load(gf_dev->vdd, 0);
+	gpiod_put(gf_dev->reset_gpiod);
+	gf_dev->reset_gpiod = NULL;
 err_unlock:
 	mutex_unlock(&gf_dev->lock);
 	return rc;
@@ -514,14 +569,22 @@ static int gf_release(struct inode *inode, struct file *filp)
 
 	mutex_lock(&gf_dev->lock);
 
-	gpiod_set_value_cansleep(gf_dev->reset_gpiod, 1);
+	if (gf_dev->reset_gpiod)
+		gpiod_set_value_cansleep(gf_dev->reset_gpiod, 1);
 	if (gf_dev->irq_enabled)
 		gf_disable_irq(gf_dev);
 	disable_irq_wake(gf_dev->irq);
 	free_irq(gf_dev->irq, gf_dev);
 
+	WRITE_ONCE(nl_pid, 0);
 	gf_dev->device_available = false;
+	gf_dev->key_down = false;
 	regulator_disable(gf_dev->vdd);
+	regulator_set_load(gf_dev->vdd, 0);
+	if (gf_dev->reset_gpiod) {
+		gpiod_put(gf_dev->reset_gpiod);
+		gf_dev->reset_gpiod = NULL;
+	}
 	gf_dev->opened = false;
 
 	mutex_unlock(&gf_dev->lock);
@@ -551,16 +614,6 @@ static int gf_probe(struct platform_device *pdev)
 	gf_dev->dev = dev;
 	platform_set_drvdata(pdev, gf_dev);
 	mutex_init(&gf_dev->lock);
-
-	gf_dev->reset_gpiod = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
-	if (IS_ERR(gf_dev->reset_gpiod))
-		return dev_err_probe(dev, PTR_ERR(gf_dev->reset_gpiod),
-				     "failed to get reset GPIO\n");
-
-	rc = gpiod_direction_output(gf_dev->reset_gpiod, 1);
-	if (rc)
-		return dev_err_probe(dev, rc,
-				     "failed to configure reset GPIO\n");
 
 	gf_dev->irq = platform_get_irq(pdev, 0);
 	if (gf_dev->irq < 0)
