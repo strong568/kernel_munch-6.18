@@ -389,24 +389,6 @@ jobs:
           echo "Applying kernel patch: $KERNEL_PATCH"
           patch -p1 --fuzz=3 --forward < "$KERNEL_PATCH" || true
 
-          KSU_DIR=""
-          for d in FinaSU KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU drivers/kernelsu; do
-            if [ -d "$d" ] || [ -L "$d" ]; then
-              KSU_DIR=$(readlink -f "$d")
-              break
-            fi
-          done
-
-          KSU_PATCH=$(find "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/KernelSU" -maxdepth 1 -name "10_enable_susfs_for_ksu.patch" 2>/dev/null | head -n 1 || true)
-          if [ -n "$KSU_DIR" ] && [ -n "$KSU_PATCH" ]; then
-            if grep -rq "CONFIG_KSU_SUSFS" "$KSU_DIR"; then
-              echo "KSU tree ($KSU_DIR) already has native SuSFS support, skipping 10_enable_susfs_for_ksu.patch."
-            else
-              echo "Applying KSU SuSFS patch in $KSU_DIR"
-              (cd "$KSU_DIR" && patch -p1 --fuzz=3 --forward < "$KSU_PATCH") || true
-            fi
-          fi
-
           # Tự động vá 4 tệp bị reject khi port patch 6.12 lên Linux 6.18.39
           python3 - << 'PYEOF'
           import os
@@ -693,7 +675,7 @@ jobs:
           name: susfs-rejects
           path: susfs_rejects/
 
-      - name: Verify & Fix KSU <-> SuSFS ABI Compatibility
+      - name: Port Driver-Side SuSFS & Verify KSU ABI Compatibility
         if: ${{ inputs.enable_susfs && inputs.ksu_variant != 'none' }}
         working-directory: kernel
         run: |
@@ -703,60 +685,52 @@ jobs:
           fi
 
           KSU_REAL=$(readlink -f drivers/kernelsu)
-          python3 - "$KSU_REAL" "fs/susfs.c" << 'PYEOF'
-          import re
+          KSU_PATCH=""
+
+          # Nếu fork KSU ngoài chưa có sẵn config KSU_SUSFS (vd: NoroiSU, KOWX712, MidoriSU, Official KSU),
+          # tự tải 10_enable_susfs_for_ksu.patch từ susfs4ksu rồi auto-port bằng port_susfs_ksu.py
+          if ! grep -Eq '^config[[:space:]]+KSU_SUSFS\b' "$KSU_REAL/Kconfig" 2>/dev/null; then
+            if [ ! -d "$GITHUB_WORKSPACE/susfs4ksu" ]; then
+              SUSFS_REPO="${{ inputs.susfs_repo }}"
+              REQ_BRANCH="${{ inputs.susfs_branch }}"
+              if [ "$REQ_BRANCH" = "auto" ]; then
+                HEADS=$(git ls-remote --heads "$SUSFS_REPO" | awk '{print $2}' | sed 's|refs/heads/||')
+                if echo "$HEADS" | grep -qx "gki-android17-6.18"; then
+                  TARGET_BRANCH="gki-android17-6.18"
+                elif echo "$HEADS" | grep -q "6\.18"; then
+                  TARGET_BRANCH=$(echo "$HEADS" | grep "6\.18" | head -n 1)
+                elif echo "$HEADS" | grep -qx "gki-android16-6.12"; then
+                  TARGET_BRANCH="gki-android16-6.12"
+                else
+                  TARGET_BRANCH=$(echo "$HEADS" | grep "^gki-" | sort -V | tail -n 1)
+                fi
+              else
+                TARGET_BRANCH="$REQ_BRANCH"
+              fi
+              echo "Cloning susfs4ksu ($TARGET_BRANCH) to fetch 10_enable_susfs_for_ksu.patch..."
+              git clone --depth=1 -b "$TARGET_BRANCH" "$SUSFS_REPO" "$GITHUB_WORKSPACE/susfs4ksu"
+            fi
+            KSU_PATCH=$(find "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/KernelSU" -maxdepth 1 -name "10_enable_susfs_for_ksu.patch" 2>/dev/null | head -n 1 || true)
+            if [ -z "$KSU_PATCH" ]; then
+              echo "::error::Không tìm thấy 10_enable_susfs_for_ksu.patch trong susfs4ksu"
+              exit 1
+            fi
+          fi
+
+          python3 .github/scripts/port_susfs_ksu.py "$KSU_REAL" "$(pwd)" "$KSU_PATCH"
+
+          # Đảm bảo không còn double-srctree sau khi áp patch Kbuild
+          python3 - "$KSU_REAL" << 'PYEOF'
           import sys
           from pathlib import Path
-
           ksu_dir = Path(sys.argv[1])
-          susfs_c = Path(sys.argv[2])
-          susfs_src = susfs_c.read_text(encoding="utf-8", errors="ignore")
-
-          has_fuse_dirent = bool(re.search(r"\bbool\s+susfs_is_fuse_dirent_sus_path\s*\(", susfs_src))
-          m_inode_sig = re.search(r"\bbool\s+susfs_is_inode_sus_path\s*\(([^)]*)\)", susfs_src)
-          inode_takes_idmap = bool(m_inode_sig and "mnt_idmap" in m_inode_sig.group(1))
-
-          print(f"[SUSFS-ABI] fs/susfs.c: has_fuse_dirent={has_fuse_dirent}, susfs_is_inode_sus_path_takes_idmap={inode_takes_idmap}")
-
-          path_hide = ksu_dir / "feature" / "path_hide.c"
-          if path_hide.is_file():
-              orig = path_hide.read_text(encoding="utf-8", errors="ignore")
-              new = orig
-
-              if not has_fuse_dirent and "susfs_is_fuse_dirent_sus_path" in new:
-                  new = re.sub(
-                      r"^[ \t]*extern\s+bool\s+susfs_is_fuse_dirent_sus_path\s*\([^;]*\);\r?\n",
-                      "",
-                      new,
-                      flags=re.MULTILINE,
-                  )
-                  new = re.sub(
-                      r"\breturn\s+susfs_is_fuse_dirent_sus_path\s*\([^;]*\);",
-                      "return false;",
-                      new,
-                  )
-                  print(f"[SUSFS-ABI-FIX] Removed missing susfs_is_fuse_dirent_sus_path reference in {path_hide}")
-
-              if m_inode_sig and not inode_takes_idmap and "susfs_is_inode_sus_path" in new:
-                  new = re.sub(
-                      r"extern\s+bool\s+susfs_is_inode_sus_path\s*\(\s*struct\s+mnt_idmap\s*\*\s*\w+\s*,\s*struct\s+inode\s*\*\s*\w+\s*\)\s*;",
-                      "extern bool susfs_is_inode_sus_path(struct inode *inode);",
-                      new,
-                  )
-                  new = re.sub(
-                      r"\bsusfs_is_inode_sus_path\s*\(\s*file_mnt_idmap\s*\([^)]*\)\s*,\s*([^)]+)\)",
-                      r"susfs_is_inode_sus_path(\1)",
-                      new,
-                  )
-                  print(f"[SUSFS-ABI-FIX] Aligned susfs_is_inode_sus_path to 1-arg signature in {path_hide}")
-
-              if new != orig:
-                  path_hide.write_text(new, encoding="utf-8")
-
-              if not has_fuse_dirent and "susfs_is_fuse_dirent_sus_path" in new:
-                  raise SystemExit(f"ERROR: susfs_is_fuse_dirent_sus_path still referenced in {path_hide}")
-              if m_inode_sig and not inode_takes_idmap and re.search(r"susfs_is_inode_sus_path\s*\([^,)]*,", new):
-                  raise SystemExit(f"ERROR: 2-arg susfs_is_inode_sus_path call still present in {path_hide}")
+          for mk in sorted(ksu_dir.rglob("*")):
+              if mk.is_file() and (mk.name in ("Kbuild", "Makefile") or mk.suffix == ".mk"):
+                  s = mk.read_text(encoding="utf-8", errors="ignore")
+                  n = s.replace("$(abs_srctree)/$(src)", "$(abspath $(src))").replace("$(srctree)/$(src)", "$(src)")
+                  if n != s:
+                      mk.write_text(n, encoding="utf-8")
+                      print(f"[LINUX-6.18-KBUILD-FIX] Re-patched: {mk}")
           PYEOF
 
       - name: Integrate NoMount (Optional)
@@ -945,7 +919,7 @@ jobs:
           SUSFS_VER="${{ steps.susfs.outputs.susfs_ver }}"
           DATE_STR=$(date -u +"%Y%m%d-%H%M")
 
-          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+          if [ "${{ inputs.enable_susfs }}" = "true" ] && grep -q '^CONFIG_KSU_SUSFS=y$' "$GITHUB_WORKSPACE/kernel/out/.config"; then
             LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | ${KSU_TAG} + SuSFS-${SUSFS_VER}"
             ZIP_NAME="POCOF4-${KVER}-${KSU_TAG}-SuSFS-${SUSFS_VER}-${DATE_STR}.zip"
           else
