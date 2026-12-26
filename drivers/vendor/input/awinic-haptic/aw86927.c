@@ -2170,7 +2170,8 @@ static void aw86927_rtp_work_routine(struct work_struct *work)
 	wake_up_interruptible(&aw86927->stop_wait_q);
 
 	aw86927_haptic_stop(aw86927);
-	if (aw86927->state) {
+	/* The size of the FIFO comes with the RAM firmware */
+	if (aw86927->state && aw86927->ram_init) {
 		pm_stay_awake(aw86927->dev);
 		/* boost voltage */
 		if (aw86927->info.bst_vol_ram <= AW86927_MAX_BST_VO)
@@ -2502,7 +2503,6 @@ int aw86927_haptics_upload_effect(struct input_dev *dev,
 				atomic_read(&aw86927->exit_in_rtp_loop) == 0);
 		aw_info("%s wakeup\n", __func__);
 		if (ret == -ERESTARTSYS) {
-			mutex_unlock(&aw86927->lock);
 			aw_err("%s wake up by signal return erro\n", __func__);
 			return ret;
 		}
