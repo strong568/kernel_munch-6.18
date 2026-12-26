@@ -619,13 +619,9 @@ static void ln8000_soft_reset(struct ln8000_info *info)
 {
 	ln8000_write_reg(info, LN8000_REG_LION_CTRL, 0xC6);
 
-	ln8000_irq_sleep(info, 1);
-
 	ln_info("(%s) Trigger soft-reset\n", ln8000_dev_name[info->dev_role]);
 	ln8000_update_reg(info, LN8000_REG_BC_OP_2, 0x1 << 0, 0x1 << 0);
 	msleep(5 * 2);  /* ln8000 min wait time 5ms (after POR) */
-
-	ln8000_irq_sleep(info, 0);
 }
 
 static void ln8000_update_opmode(struct ln8000_info *info)
@@ -1079,6 +1075,10 @@ static int ln8000_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_TI_RESET_CHECK:
 		ln8000_check_regmap_data(info);
 		break;
+	case POWER_SUPPLY_PROP_TI_BUS_ERROR_STATUS:
+		ln8000_check_status(info);
+		val->intval = (info->vac_ov || info->vbus_ov) ? 1 : 0;
+		break;
 	case POWER_SUPPLY_PROP_MODEL_NAME:
 		val->strval = ln8000_dev_name[info->dev_role];
 		break;
@@ -1110,9 +1110,6 @@ static int psy_chg_set_charging_enable(struct ln8000_info *info, int val)
 		op_mode = LN8000_OPMODE_STANDBY;
 		ln8000_enable_rcp(info, 1);
 	}
-
-	/* when the start-up to charging, we need to disabled rcp. */
-	ln8000_enable_rcp(info, 0);
 
 	ln8000_change_opmode(info, op_mode);
 	msleep(10);
@@ -1218,6 +1215,9 @@ static int ln8000_charger_set_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_QC3:
 		ret = psy_chg_set_bus_protection_for_qc3(info, val->intval);
 		break;
+	case POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD:
+		ret = psy_chg_set_bus_protection_for_qc3(info, HVDCP3_NONE);
+		break;
 	case POWER_SUPPLY_PROP_CHARGING_MODE:
 		ret = ln8000_set_chgmode(info,val->intval);
 		break;
@@ -1247,6 +1247,7 @@ static int ln8000_charger_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 	case POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_QC3:
+	case POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD:
 	case POWER_SUPPLY_PROP_CHARGING_MODE:
 		ret = 1;
 		break;
@@ -1336,6 +1337,8 @@ static enum power_supply_property ln8000_charger_props[] = {
 	POWER_SUPPLY_PROP_TI_FAULT_STATUS,
 	POWER_SUPPLY_PROP_TI_REG_STATUS,
 	POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_QC3,
+	POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD,
+	POWER_SUPPLY_PROP_TI_BUS_ERROR_STATUS,
 	POWER_SUPPLY_PROP_CHARGING_MODE,
 	POWER_SUPPLY_PROP_TI_RESET_CHECK,
 	POWER_SUPPLY_PROP_MODEL_NAME,
@@ -1593,7 +1596,7 @@ static int ln8000_irq_init(struct ln8000_info *info)
 	ret = ln8000_read_int_value(info, &int_reg);
 	if (IS_ERR_VALUE((unsigned long)ret)) {
 		ln_err("fail to read INT reg (ret=%d)\n", ret);
-		return IRQ_NONE;
+		return ret;
 	}
 	ln_info("int1_msk=0x%x\n", mask);
 
@@ -1789,15 +1792,12 @@ static int ln8000_probe(struct i2c_client *client)
 		return -ENOMEM;
 	}
 	info->dev_role = ln8000_get_dev_role(client);
-	if (IS_ERR_VALUE((unsigned long)info->dev_role)) {
-		kfree(info);
+	if (IS_ERR_VALUE((unsigned long)info->dev_role))
 		return -EINVAL;
-	}
 
 	info->pdata = devm_kzalloc(&client->dev, sizeof(struct ln8000_platform_data), GFP_KERNEL);
 	if (info->pdata == NULL) {
 		ln_err("fail to alloc devm for ln8000_platform_data\n");
-		kfree(info);
 		return -ENOMEM;
 	}
 	info->dev = &client->dev;
@@ -1805,14 +1805,13 @@ static int ln8000_probe(struct i2c_client *client)
 	ret = ln8000_parse_dt(info);
 	if (IS_ERR_VALUE((unsigned long)ret)) {
 		ln_err("fail to parsed dt\n");
-		goto err_devmem;
+		return ret;
 	}
 
 	info->regmap = devm_regmap_init_i2c(client, &ln8000_regmap_config);
 	if (IS_ERR(info->regmap)) {
 		ln_err("fail to initialize regmap\n");
-		ret = PTR_ERR(info->regmap);
-		goto err_devmem;
+		return PTR_ERR(info->regmap);
 	}
 
 	mutex_init(&info->data_lock);
@@ -1830,7 +1829,7 @@ static int ln8000_probe(struct i2c_client *client)
 
 	ret = ln8000_irq_init(info);
 	if (ret < 0) {
-		goto err_psy;
+		goto err_cleanup;
 	}
 
 	if (client->irq) {
@@ -1843,7 +1842,6 @@ static int ln8000_probe(struct i2c_client *client)
 					client->irq, ret);
 			goto err_wakeup;
 		}
-		enable_irq_wake(client->irq);
 		INIT_DELAYED_WORK(&info->vac_ov_work, vac_ov_control_work);
 	} else {
 		ln_info("don't support isr(irq=%d)\n", info->client->irq);
@@ -1874,17 +1872,11 @@ err_wakeup:
 			gpiod_put(info->pdata->irq_gpio);
 		}
 	}
-err_psy:
-	power_supply_unregister(info->psy_chg);
-
 err_cleanup:
 	i2c_set_clientdata(client, NULL);
 	mutex_destroy(&info->data_lock);
 	mutex_destroy(&info->i2c_lock);
 	mutex_destroy(&info->irq_lock);
-err_devmem:
-	kfree(info->pdata);
-	kfree(info);
 
 	return ret;
 }
@@ -1904,15 +1896,11 @@ static void ln8000_remove(struct i2c_client *client)
 		}
 	}
 
-	power_supply_unregister(info->psy_chg);
 	i2c_set_clientdata(info->client, NULL);
 
 	mutex_destroy(&info->data_lock);
 	mutex_destroy(&info->i2c_lock);
 	mutex_destroy(&info->irq_lock);
-
-	kfree(info->pdata);
-	kfree(info);
 
 	sysfs_remove_group(&info->dev->kobj, &bq2597x_attr_group);
 }
