@@ -2648,18 +2648,26 @@ EXPORT_SYMBOL_NS(inode_init_owner, "ANDROID_GKI_VFS_internal_I_am_really_a_files
 
 bool inode_sdcardfs_owner(const struct inode *inode)
 {
-	uid_t owner = __kuid_val(inode->i_uid) % AID_USER_OFFSET;
+	uid_t uid = __kuid_val(inode->i_uid);
+	uid_t owner = uid % AID_USER_OFFSET;
 	gid_t gid = __kgid_val(inode->i_gid);
 	gid_t group = gid % AID_USER_OFFSET;
 	bool app_group = group >= AID_EXT_GID_START &&
 			 group <= AID_EXT_CACHE_GID_END;
+	uid_t user;
 
 	if (app_group && __kuid_val(current_fsuid()) ==
 	    gid - group + AID_APP_START + group % AID_APP_RANGE)
 		return true;
 
-	return (app_group || owner == AID_MEDIA_RW || owner == AID_MEDIA_OBB) &&
-	       in_group_p(KGIDT_INIT(AID_MEDIA_RW));
+	if (!(app_group || owner == AID_MEDIA_RW || owner == AID_MEDIA_OBB))
+		return false;
+
+	if (in_group_p(KGIDT_INIT(AID_MEDIA_RW)))
+		return true;
+
+	user = app_group ? (gid - group) : (uid - owner);
+	return user != 0 && in_group_p(make_kgid(&init_user_ns, user + AID_MEDIA_RW));
 }
 
 /**
