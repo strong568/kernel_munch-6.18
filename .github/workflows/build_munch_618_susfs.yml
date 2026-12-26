@@ -989,6 +989,28 @@ jobs:
                       hk = hk[:span_hk[0]] + fn_hk + hk[span_hk[1]:]
                       hk_p.write_text(hk)
                       print("[AUTO-FIX] Switched susfs_selinux_lsm_setattr tsec to struct cred_security_struct")
+          # 6. fs/open.c: move misplaced ksu_handle_faccessat externs out of access_override_creds()
+          op_p = Path("fs/open.c")
+          if op_p.exists():
+              op = op_p.read_text()
+              ext_re = (
+                  r'#ifdef CONFIG_KSU_SUSFS\n'
+                  r'extern struct static_key_true ksu_su_compat_enabled;\n'
+                  r'extern bool __ksu_is_allow_uid_for_current\(uid_t uid\);\n'
+                  r'extern int ksu_handle_faccessat\([^;]+;\n'
+                  r'#endif\n\n?'
+              )
+              m_ov = get_func_span(op, r'^static const struct cred \*access_override_creds\(')
+              if m_ov:
+                  fn_ov = op[m_ov[0]:m_ov[1]]
+                  m_ext = re.search(ext_re, fn_ov)
+                  if m_ext:
+                      ext_blk = m_ext.group(0).rstrip("\n") + "\n\n"
+                      fn_ov_clean = fn_ov[:m_ext.start()] + fn_ov[m_ext.end():]
+                      op = op[:m_ov[0]] + fn_ov_clean + "\n\n" + ext_blk + op[m_ov[1]:].lstrip("\n")
+                      op_p.write_text(op)
+                      print("[AUTO-FIX] Moved ksu_handle_faccessat externs out of access_override_creds() in fs/open.c")
+
           PYEOF
 
           REJ_FILES=$(find . -name "*.rej" || true)
