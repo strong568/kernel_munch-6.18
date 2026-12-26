@@ -87,7 +87,7 @@ jobs:
           SHORT_SHA="$(git rev-parse --short=12 HEAD)"
           DATE_STR="$(date +%y%m%d-%H%M)"
           SAFE_TAG="$(echo "${KERNEL_TAG}" | tr ' /' '--' | tr -cd 'A-Za-z0-9._-')"
-          ZIP_NAME="POCOF4-${KREL%%-*}-KSU-${KERNEL_TAG}-${DATE_STR}.zip"
+          ZIP_NAME="POCOF4-${KREL%%-*}-KSU-${SAFE_TAG}-${DATE_STR}.zip"
           RELEASE_TAG="v${KREL%%-*}-${SAFE_TAG}-${DATE_STR}"
 
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
