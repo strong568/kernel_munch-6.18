@@ -228,18 +228,41 @@ jobs:
           fetch-depth: 1
           path: kernel
 
-      - name: Setup Neutron Clang Toolchain
+      - name: Setup Clang Toolchain (Neutron with Ubuntu apt fallback)
         run: |
           set -eo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/toolchain"
-          cd "$GITHUB_WORKSPACE/toolchain"
-          curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
-          chmod +x antman
-          ./antman -S=latest
-          ./antman --patch=glibc
-          echo "$GITHUB_WORKSPACE/toolchain/bin" >> "$GITHUB_PATH"
-          "$GITHUB_WORKSPACE/toolchain/bin/clang" --version
-          "$GITHUB_WORKSPACE/toolchain/bin/ld.lld" --version
+          TC_DIR="$GITHUB_WORKSPACE/toolchain"
+          USE_APT_FALLBACK=0
+
+          setup_neutron() {
+            rm -rf "$TC_DIR"
+            mkdir -p "$TC_DIR"
+            cd "$TC_DIR"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
+              "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
+            chmod +x antman
+            ./antman -S=latest
+            ./antman --patch=glibc
+            "$TC_DIR/bin/clang" --version
+            "$TC_DIR/bin/ld.lld" --version
+          }
+
+          if setup_neutron; then
+            echo "Using Neutron Clang toolchain."
+            echo "$TC_DIR/bin" >> "$GITHUB_PATH"
+          elif sleep 5 && setup_neutron; then
+            echo "Using Neutron Clang toolchain (succeeded on retry)."
+            echo "$TC_DIR/bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::Neutron Clang (antman/ArchLinux repos) không khả dụng; chuyển sang clang/lld/llvm của Ubuntu 24.04."
+            rm -rf "$TC_DIR"
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld llvm
+            USE_APT_FALLBACK=1
+            clang --version
+            ld.lld --version
+          fi
+          echo "USE_APT_FALLBACK=$USE_APT_FALLBACK" >> "$GITHUB_ENV"
 
       - name: Setup KernelSU Engine (${{ matrix.edition }} / ${{ matrix.ksu_variant }})
         working-directory: kernel
@@ -295,6 +318,34 @@ jobs:
               s = s + block
           p.write_text(s, encoding="utf-8")
           PYEOF
+                fi
+              elif [ ! -f drivers/kernelsu/Kconfig ]; then
+                echo "::warning::Nhánh build hiện tại không có sẵn drivers/kernelsu (keep-intree); tự động lấy KernelSU sạch từ origin/android17-6.18 hoặc tiann/KernelSU."
+                if git fetch --depth=1 origin android17-6.18 2>/dev/null \
+                  && git cat-file -e FETCH_HEAD:drivers/kernelsu/Kconfig 2>/dev/null \
+                  && ! git show FETCH_HEAD:drivers/kernelsu/Kconfig | grep -Eq '^config[[:space:]]+KSU_SUSFS\b'; then
+                  rm -rf drivers/kernelsu
+                  git checkout FETCH_HEAD -- drivers/kernelsu
+                  if ! grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig 2>/dev/null; then
+                    python3 - << 'PYKCFG'
+          from pathlib import Path
+          k = Path("drivers/Kconfig")
+          txt = k.read_text(encoding="utf-8")
+          if "kernelsu/Kconfig" not in txt:
+              idx = txt.rfind("endmenu")
+              line = 'source "drivers/kernelsu/Kconfig"\n'
+              txt = (txt[:idx] + line + txt[idx:]) if idx >= 0 else (txt + "\n" + line)
+              k.write_text(txt, encoding="utf-8")
+          m = Path("drivers/Makefile")
+          mtxt = m.read_text(encoding="utf-8")
+          if "kernelsu/" not in mtxt:
+              mtxt = mtxt.rstrip("\n") + "\nobj-$(CONFIG_KSU) += kernelsu/\n"
+              m.write_text(mtxt, encoding="utf-8")
+          PYKCFG
+                  fi
+                else
+                  clean_existing_ksu
+                  curl -LSs --retry 5 --retry-all-errors "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s main
                 fi
               else
                 echo "Keeping existing in-tree KernelSU."
@@ -604,25 +655,29 @@ jobs:
                           fn, re.MULTILINE
                       )
                       m_fill = re.search(r'^(\t+)(generic_fillattr\([^;]+\);)', fn, re.MULTILINE)
+                      pre_block = (
+                          "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                          "\tif (susfs_is_current_app_uid()) {\n"
+                          "\t\tbool is_fuse = false;\n"
+                          "\t\tif (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {\n"
+                          "\t\t\tif (!is_fuse) {\n"
+                          "\t\t\t\tstat->mnt_id = real_mount(path->mnt)->mnt_id;\n"
+                          "\t\t\t\tstat->result_mask |= STATX_SUS_KSTAT;\n"
+                          "\t\t\t}\n"
+                          "\t\t\tstat->mnt_id = real_mount(path->mnt)->mnt_id;\n"
+                          "\t\t\tstat->result_mask |= STATX_SUS_KSTAT_FUSE;\n"
+                          "\t\t}\n"
+                          "\t}\n"
+                          "#endif\n"
+                      )
+                      m_getattr_618 = re.search(
+                          r'^(\t+)if \(inode->i_op->getattr\) \{\n.*?^\1\} else \{\n.*?^\1\}\n',
+                          fn, re.MULTILINE | re.DOTALL
+                      )
                       if m_idmap and m_getattr and m_fill:
                           ind = m_getattr.group(1)
                           gcall = m_getattr.group(3)
                           fcall = m_fill.group(2)
-                          pre_block = (
-                              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
-                              "\tif (susfs_is_current_app_uid()) {\n"
-                              "\t\tbool is_fuse = false;\n"
-                              "\t\tif (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {\n"
-                              "\t\t\tif (!is_fuse) {\n"
-                              "\t\t\t\tstat->mnt_id = real_mount(path->mnt)->mnt_id;\n"
-                              "\t\t\t\tstat->result_mask |= STATX_SUS_KSTAT;\n"
-                              "\t\t\t}\n"
-                              "\t\t\tstat->mnt_id = real_mount(path->mnt)->mnt_id;\n"
-                              "\t\t\tstat->result_mask |= STATX_SUS_KSTAT_FUSE;\n"
-                              "\t\t}\n"
-                              "\t}\n"
-                              "#endif\n"
-                          )
                           rep_getattr = (
                               f"{ind}if (inode->i_op->getattr)\n"
                               "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
@@ -658,6 +713,20 @@ jobs:
                           fn = fn.replace(m_idmap.group(1), m_idmap.group(1) + pre_block, 1)
                           s = s[:span[0]] + fn + s[span[1]:]
                           ok2 = True
+                      elif m_idmap and m_getattr_618:
+                          ind = m_getattr_618.group(1)
+                          post_spoof = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                              f"{ind}if (stat->result_mask & STATX_SUS_KSTAT)\n"
+                              f"{ind}\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);\n"
+                              f"{ind}else if (stat->result_mask & STATX_SUS_KSTAT_FUSE)\n"
+                              f"{ind}\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);\n"
+                              "#endif\n"
+                          )
+                          fn = fn[:m_getattr_618.end()] + post_spoof + fn[m_getattr_618.end():]
+                          fn = fn.replace(m_idmap.group(1), m_idmap.group(1) + pre_block, 1)
+                          s = s[:span[0]] + fn + s[span[1]:]
+                          ok2 = True
                       else:
                           print("[DUMP fs/stat.c vfs_getattr_nosec]\n" + fn)
               if ok1 and ok2:
@@ -666,6 +735,45 @@ jobs:
                   print("[AUTO-FIX] Resolved fs/stat.c")
               else:
                   print("[AUTO-FIX FAIL] fs/stat.c:", ok1, ok2)
+
+          # 2b. Fix misplaced ksu_handle_vfs_fstat(fd, ...) fuzz hunk in fs/stat.c (6.18.39)
+          stat_p = Path("fs/stat.c")
+          if stat_p.exists():
+              ss = stat_p.read_text()
+              stat_changed = False
+              span_gn = get_func_span(ss, r'^int vfs_getattr_nosec\(')
+              if span_gn:
+                  fn_gn = ss[span_gn[0]:span_gn[1]]
+                  fn_gn_clean, n_rm = re.subn(
+                      r'#ifdef CONFIG_KSU_SUSFS\n\tif \(static_branch_unlikely\(&ksu_is_init_rc_hook_enabled\)\)\n\t\tksu_handle_vfs_fstat\(fd, &stat->size\);\n#endif[^\n]*\n',
+                      '', fn_gn
+                  )
+                  if n_rm:
+                      ss = ss[:span_gn[0]] + fn_gn_clean + ss[span_gn[1]:]
+                      stat_changed = True
+                      print("[AUTO-FIX] Removed misplaced ksu_handle_vfs_fstat from vfs_getattr_nosec")
+              span_vf = get_func_span(ss, r'^int vfs_fstat\(')
+              if span_vf:
+                  fn_vf = ss[span_vf[0]:span_vf[1]]
+                  if "ksu_handle_vfs_fstat" not in fn_vf:
+                      fn_vf_new, n_ins = re.subn(
+                          r'^(\t)return (vfs_getattr\([^;]+\));\n',
+                          r'\1error = \2;\n'
+                          r'#ifdef CONFIG_KSU_SUSFS\n'
+                          r'\1if (!error && static_branch_unlikely(&ksu_is_init_rc_hook_enabled))\n'
+                          r'\1\tksu_handle_vfs_fstat(fd, &stat->size);\n'
+                          r'#endif // #ifdef CONFIG_KSU_SUSFS\n'
+                          r'\1return error;\n',
+                          fn_vf, count=1, flags=re.MULTILINE
+                      )
+                      if n_ins and re.search(r'^\tint error;', fn_vf_new, re.MULTILINE) is None:
+                          fn_vf_new = fn_vf_new.replace("{\n", "{\n\tint error;\n", 1)
+                      if n_ins:
+                          ss = ss[:span_vf[0]] + fn_vf_new + ss[span_vf[1]:]
+                          stat_changed = True
+                          print("[AUTO-FIX] Added ksu_handle_vfs_fstat into vfs_fstat")
+              if stat_changed:
+                  stat_p.write_text(ss)
 
           # 3. fs/namespace.c
           if os.path.exists("fs/namespace.c.rej"):
@@ -754,7 +862,7 @@ jobs:
                       okm = True
                   else:
                       m = re.search(
-                          r'^(\t+)(struct\s+page\s*\*\s*)?(\w+)\s*=\s*(get_user_page_vma_remote\([^;]+\));',
+                          r'^(\t+)(struct\s+page\s*\*\s*)?(\w+)\s*=\s*((?:ptshare_)?get_user_page_vma_remote\([^;]+\));',
                           fn, re.MULTILINE
                       )
                       if m:
@@ -1544,29 +1652,6 @@ jobs:
           name: KernelSU_Managers_All
           path: release_files/managers
 
-  publish_release:
-    name: Publish Combined GitHub Release (All Kernels + KSU Managers)
-    needs: [prepare_matrix, build, fetch_managers]
-    if: ${{ always() && !cancelled() && inputs.publish_release && (needs.build.result == 'success' || needs.build.result == 'failure') }}
-    runs-on: ubuntu-24.04
-
-    steps:
-      - name: Download All Kernel Build Artifacts
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          pattern: kernel-*
-          merge-multiple: true
-          path: release_files/kernels
-
-      - name: Download KSU Manager APKs Artifact
-        if: ${{ inputs.fetch_ksu_managers && needs.fetch_managers.result == 'success' && needs.fetch_managers.outputs.manager_count != '0' }}
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: KernelSU_Managers_All
-          path: release_files/managers
-
       - name: Publish Combined GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1576,13 +1661,11 @@ jobs:
 
           TAG="${{ needs.prepare_matrix.outputs.tag_name }}"
           EFF_KSU="${{ needs.prepare_matrix.outputs.effective_ksu }}"
-          KERNEL_BRANCH="${{ needs.prepare_matrix.outputs.kernel_branch || inputs.kernel_branch }}"
+          KERNEL_BRANCH="${{ needs.prepare_matrix.outputs.kernel_branch }}"
           BUILD_MODE="${{ inputs.build_mode }}"
-          BUILD_RESULT="${{ needs.build.result }}"
 
           ASSETS=()
           EDITION_ROWS=""
-          BUILT_EDITIONS=()
           MAIN_KVER=""
           KERNEL_COUNT=0
 
@@ -1598,7 +1681,6 @@ jobs:
             if [ -f "$ZIP_PATH" ]; then
               ASSETS+=("$ZIP_PATH")
               KERNEL_COUNT=$((KERNEL_COUNT + 1))
-              BUILT_EDITIONS+=("$ed")
             fi
             [ -f "$SHA_PATH" ] && ASSETS+=("$SHA_PATH")
 
@@ -1611,8 +1693,9 @@ jobs:
           done
 
           if [ "$KERNEL_COUNT" -eq 0 ]; then
-            echo "::warning::Không có bản kernel nào build thành công -> bỏ qua tạo GitHub Release."
-            exit 0
+            echo "::error::Không tìm thấy file zip kernel nào trong release_files/kernels/"
+            ls -la release_files/kernels/ || true
+            exit 1
           fi
 
           APK_LIST=""
@@ -1623,8 +1706,6 @@ jobs:
             APK_COUNT=$((APK_COUNT + 1))
           done
 
-          BUILT_STR=$(IFS=" + "; echo "${BUILT_EDITIONS[*]}")
-
           NOTES_FILE="$GITHUB_WORKSPACE/release_notes.md"
           {
             echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
@@ -1632,9 +1713,6 @@ jobs:
             echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
             echo "- **KSU Engine:** \`${EFF_KSU}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)"
             echo "- **NoMount:** \`${{ inputs.enable_nomount }}\` | **LTO:** \`${{ inputs.lto_mode }}\`"
-            if [ "$BUILD_RESULT" != "success" ]; then
-              echo "- **Trạng thái:** Build một phần — có biến thể lỗi (xem log Actions)"
-            fi
             echo ""
             echo "### Các bản Kernel trong Release (${KERNEL_COUNT} bản)"
             echo "| Phiên bản | KSU Engine | SuSFS | File Zip |"
@@ -1652,10 +1730,8 @@ jobs:
             } >> "$NOTES_FILE"
           fi
 
-          if [ "$BUILD_MODE" = "all-3" ] && [ "$KERNEL_COUNT" -eq 3 ]; then
+          if [ "$BUILD_MODE" = "all-3" ]; then
             REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — NoRoot + ${EFF_KSU} (SuSFS & NoSuSFS)"
-          elif [ "$BUILD_RESULT" != "success" ]; then
-            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — Partial (${BUILT_STR})"
           else
             REL_TITLE="POCO F4 (munch) ${MAIN_KVER} (${EFF_KSU})"
           fi
