@@ -961,6 +961,34 @@ jobs:
                   print("[AUTO-FIX] Resolved mm/memory.c")
               else:
                   print("[AUTO-FIX FAIL] mm/memory.c")
+          # 5. fs/proc/task_mmu.c & security/selinux/hooks.c (Linux 6.18 API compat)
+          tm_p = Path("fs/proc/task_mmu.c")
+          if tm_p.exists():
+              tm = tm_p.read_text()
+              tm_new, n_tm = re.subn(
+                  r'\t+if \(flags & __VM_NO_COMPAT\) \{\n\t+srcu_read_unlock\(&susfs_srcu_open_redirect, srcu_idx\);\n\t+return;\n\t+\}\n\t+__fold_filemap_fixup_entry\([^;]+;\n',
+                  '',
+                  tm,
+              )
+              if n_tm:
+                  tm_p.write_text(tm_new)
+                  print("[AUTO-FIX] Removed 6.12-only __VM_NO_COMPAT / __fold_filemap_fixup_entry from fs/proc/task_mmu.c")
+
+          hk_p = Path("security/selinux/hooks.c")
+          if hk_p.exists():
+              hk = hk_p.read_text()
+              span_hk = get_func_span(hk, r'^static int susfs_selinux_lsm_setattr\(')
+              if span_hk:
+                  fn_hk = hk[span_hk[0]:span_hk[1]]
+                  if "selinux_cred(new)" in fn_hk and "struct task_security_struct *tsec;" in fn_hk:
+                      fn_hk = fn_hk.replace(
+                          "struct task_security_struct *tsec;",
+                          "struct cred_security_struct *tsec;",
+                          1,
+                      )
+                      hk = hk[:span_hk[0]] + fn_hk + hk[span_hk[1]:]
+                      hk_p.write_text(hk)
+                      print("[AUTO-FIX] Switched susfs_selinux_lsm_setattr tsec to struct cred_security_struct")
           PYEOF
 
           REJ_FILES=$(find . -name "*.rej" || true)
