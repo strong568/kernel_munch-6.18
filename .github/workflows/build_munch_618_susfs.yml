@@ -117,9 +117,8 @@ permissions:
 env:
   ARCH: arm64
   SUBARCH: arm64
-  LOCALVERSION: ""
-  KBUILD_BUILD_USER: strong568
-  KBUILD_BUILD_HOST: github-actions
+  KBUILD_BUILD_USER: kleaf
+  KBUILD_BUILD_HOST: build-host
 
 jobs:
   prepare_matrix:
@@ -707,14 +706,20 @@ jobs:
             FRAGMENTS+=("$CAM_FRAG")
           fi
 
+          SHORT_SHA=$(git rev-parse --short=12 HEAD)
+          KBUILD_LOCALVERSION="-android15-g${SHORT_SHA}"
+          echo "KBUILD_LOCALVERSION=${KBUILD_LOCALVERSION}" >> "$GITHUB_ENV"
+          echo "Kernel LOCALVERSION: ${KBUILD_LOCALVERSION} (builder: ${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST})"
+
           echo "Merging config fragments: ${FRAGMENTS[*]}"
           bash ./scripts/kconfig/merge_config.sh -m -O out "${FRAGMENTS[@]}"
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" olddefconfig
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="$KBUILD_LOCALVERSION" olddefconfig
 
-          # Tắt WERROR & LOCALVERSION_AUTO (bỏ hậu tố -g<hash>-dirty), giữ IKCONFIG
+          # Tắt WERROR & LOCALVERSION_AUTO (tránh -dirty/+), giữ format -android15-g<commit>, bật IKCONFIG
           ./scripts/config --file out/.config \
             --disable WERROR \
             --disable LOCALVERSION_AUTO \
+            --set-str LOCALVERSION "" \
             --enable IKCONFIG \
             --enable IKCONFIG_PROC
 
@@ -794,7 +799,7 @@ jobs:
             ./scripts/config --file out/.config --enable FS_NOMOUNT
           fi
 
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" olddefconfig
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="$KBUILD_LOCALVERSION" olddefconfig
           echo "=== Active KSU / Multi-Manager / SuSFS / NoMount configs ==="
           grep -E "^CONFIG_(KSU|.*MULTI_MANAGER|SUSFS|FS_NOMOUNT|LTO|WERROR|LOCALVERSION|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL)" out/.config || true
 
@@ -807,7 +812,7 @@ jobs:
             ARCH=arm64 \
             LLVM=1 \
             LLVM_IAS=1 \
-            LOCALVERSION="" \
+            LOCALVERSION="$KBUILD_LOCALVERSION" \
             Image qcom/sm8250-xiaomi-munch.dtb 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
             echo "========== SUMMARY OF BUILD ERRORS =========="
             grep -n -B 8 -A 2 -E ": (fatal )?error:|\*\*\*|Error 1|Stop\.|No rule to make target|not found" "$GITHUB_WORKSPACE/build.log" | tail -n 80 || true
@@ -816,7 +821,7 @@ jobs:
 
           KVER=$(cat out/include/config/kernel.release)
           echo "kver=$KVER" >> "$GITHUB_OUTPUT"
-          echo "Built kernel release: $KVER"
+          echo "Built kernel release: Linux version ${KVER} (${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST})"
 
           ls -lh out/arch/arm64/boot/Image
 
