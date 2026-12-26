@@ -1544,6 +1544,29 @@ jobs:
           name: KernelSU_Managers_All
           path: release_files/managers
 
+  publish_release:
+    name: Publish Combined GitHub Release (All Kernels + KSU Managers)
+    needs: [prepare_matrix, build, fetch_managers]
+    if: ${{ always() && !cancelled() && inputs.publish_release && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download All Kernel Build Artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: kernel-*
+          merge-multiple: true
+          path: release_files/kernels
+
+      - name: Download KSU Manager APKs Artifact
+        if: ${{ inputs.fetch_ksu_managers && needs.fetch_managers.result == 'success' && needs.fetch_managers.outputs.manager_count != '0' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: KernelSU_Managers_All
+          path: release_files/managers
+
       - name: Publish Combined GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1553,11 +1576,13 @@ jobs:
 
           TAG="${{ needs.prepare_matrix.outputs.tag_name }}"
           EFF_KSU="${{ needs.prepare_matrix.outputs.effective_ksu }}"
-          KERNEL_BRANCH="${{ needs.prepare_matrix.outputs.kernel_branch }}"
+          KERNEL_BRANCH="${{ needs.prepare_matrix.outputs.kernel_branch || inputs.kernel_branch }}"
           BUILD_MODE="${{ inputs.build_mode }}"
+          BUILD_RESULT="${{ needs.build.result }}"
 
           ASSETS=()
           EDITION_ROWS=""
+          BUILT_EDITIONS=()
           MAIN_KVER=""
           KERNEL_COUNT=0
 
@@ -1573,6 +1598,7 @@ jobs:
             if [ -f "$ZIP_PATH" ]; then
               ASSETS+=("$ZIP_PATH")
               KERNEL_COUNT=$((KERNEL_COUNT + 1))
+              BUILT_EDITIONS+=("$ed")
             fi
             [ -f "$SHA_PATH" ] && ASSETS+=("$SHA_PATH")
 
@@ -1585,9 +1611,8 @@ jobs:
           done
 
           if [ "$KERNEL_COUNT" -eq 0 ]; then
-            echo "::error::Không tìm thấy file zip kernel nào trong release_files/kernels/"
-            ls -la release_files/kernels/ || true
-            exit 1
+            echo "::warning::Không có bản kernel nào build thành công -> bỏ qua tạo GitHub Release."
+            exit 0
           fi
 
           APK_LIST=""
@@ -1598,6 +1623,8 @@ jobs:
             APK_COUNT=$((APK_COUNT + 1))
           done
 
+          BUILT_STR=$(IFS=" + "; echo "${BUILT_EDITIONS[*]}")
+
           NOTES_FILE="$GITHUB_WORKSPACE/release_notes.md"
           {
             echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
@@ -1605,6 +1632,9 @@ jobs:
             echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
             echo "- **KSU Engine:** \`${EFF_KSU}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)"
             echo "- **NoMount:** \`${{ inputs.enable_nomount }}\` | **LTO:** \`${{ inputs.lto_mode }}\`"
+            if [ "$BUILD_RESULT" != "success" ]; then
+              echo "- **Trạng thái:** Build một phần — có biến thể lỗi (xem log Actions)"
+            fi
             echo ""
             echo "### Các bản Kernel trong Release (${KERNEL_COUNT} bản)"
             echo "| Phiên bản | KSU Engine | SuSFS | File Zip |"
@@ -1622,8 +1652,10 @@ jobs:
             } >> "$NOTES_FILE"
           fi
 
-          if [ "$BUILD_MODE" = "all-3" ]; then
+          if [ "$BUILD_MODE" = "all-3" ] && [ "$KERNEL_COUNT" -eq 3 ]; then
             REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — NoRoot + ${EFF_KSU} (SuSFS & NoSuSFS)"
+          elif [ "$BUILD_RESULT" != "success" ]; then
+            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — Partial (${BUILT_STR})"
           else
             REL_TITLE="POCO F4 (munch) ${MAIN_KVER} (${EFF_KSU})"
           fi
