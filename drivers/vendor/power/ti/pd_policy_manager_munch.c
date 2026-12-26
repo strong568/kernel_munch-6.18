@@ -622,9 +622,12 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 	if (!ret)
 		pdpm->cp.charge_enabled = val.intval;
 
-	if ((pm_config.cp_sec_enable) && (pdpm->cp_sec.charge_enabled))
-		ret = power_supply_get_property(pdpm->cp_sec_psy,
-				POWER_SUPPLY_PROP_TI_ALARM_STATUS, &val);
+	if (pm_config.cp_sec_enable && pdpm->cp_sec.charge_enabled) {
+		usbpd_check_cp_sec_psy(pdpm);
+		if (pdpm->cp_sec_psy)
+			ret = power_supply_get_property(pdpm->cp_sec_psy,
+					POWER_SUPPLY_PROP_TI_ALARM_STATUS, &val);
+	}
 
 	ret = power_supply_get_property(pdpm->cp_psy,
 			POWER_SUPPLY_PROP_TI_ALARM_STATUS, &val);
@@ -790,25 +793,27 @@ static int usbpd_pm_enable_cp(struct usbpd_pm *pdpm, bool enable)
 
 static int usbpd_pm_check_cp_bus_ovp(struct usbpd_pm *pdpm, bool enable)
 {
-	int ret;
+	int ret = -ENODEV;
 	union power_supply_propval val = {0,};
 
 	usbpd_check_cp_sec_psy(pdpm);
 	usbpd_check_cp_psy(pdpm);
 
-	if (!pdpm->cp_sec_psy && !pdpm->cp_sec_psy)
+	if (!pdpm->cp_psy && !pdpm->cp_sec_psy)
 		return -ENODEV;
 
 	val.intval = enable;
-	ret = power_supply_set_property(pdpm->cp_sec_psy,
-			POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD, &val);
+	if (pdpm->cp_sec_psy) {
+		ret = power_supply_set_property(pdpm->cp_sec_psy,
+				POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD, &val);
+		msleep(10);
+	}
 
-	msleep(10);
-
-	ret = power_supply_set_property(pdpm->cp_psy,
-			POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD, &val);
-
-	msleep(10);
+	if (pdpm->cp_psy) {
+		ret = power_supply_set_property(pdpm->cp_psy,
+				POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD, &val);
+		msleep(10);
+	}
 
 	return ret;
 }
@@ -1194,14 +1199,16 @@ static void usbpd_pm_evaluate_src_caps(struct usbpd_pm *pdpm)
 		if(pdpm->apdo_min_volt >= 5000 && pdpm->usb_psy){
 			//pdpm->enable_bypass = false;
 			pval.intval = 0;
-			ret = power_supply_set_property(pdpm->usb_psy,POWER_SUPPLY_PROP_ENABLE_BYPASS_MODE,&pval);
-			if(ret < 0)
+			ret = power_supply_set_property(pdpm->usb_psy,
+					POWER_SUPPLY_PROP_ENABLE_BYPASS_MODE, &pval);
+			if (ret < 0)
 				pr_err("can not get enable_bypass with rc:%d\n", ret);
 			pr_info("weak vbus detect and disable bypass mode\n");
 		}
 		pval.intval = (pdpm->apdo_max_volt / 1000) * (pdpm->apdo_max_curr / 1000);
-		power_supply_set_property(pdpm->usb_psy,
-				POWER_SUPPLY_PROP_APDO_MAX, &pval);
+		if (pdpm->usb_psy)
+			power_supply_set_property(pdpm->usb_psy,
+					POWER_SUPPLY_PROP_APDO_MAX, &pval);
 	} else {
 		pr_info("Not qualified PPS adapter\n");
 	}
@@ -1295,10 +1302,11 @@ static int usbpd_pm_fc2_charge_algo(struct usbpd_pm *pdpm)
 	//int chg_mode;
 	pd_get_batt_capacity(pdpm, &capacity);
 
-	rc = power_supply_get_property(pdpm->sw_psy,
-				POWER_SUPPLY_PROP_SMART_BATT, &pval);
-	if (rc < 0) {
-		pr_err("Get samrt batt failed, rc = %d\n", rc);
+	if (pdpm->sw_psy) {
+		rc = power_supply_get_property(pdpm->sw_psy,
+					POWER_SUPPLY_PROP_SMART_BATT, &pval);
+		if (rc < 0)
+			pr_err("Get samrt batt failed, rc = %d\n", rc);
 	}
 
 	is_fastcharge_mode = pd_get_fastcharge_mode_enabled(pdpm);
@@ -1452,7 +1460,7 @@ static int usbpd_pm_fc2_charge_algo(struct usbpd_pm *pdpm)
 		pd_bq_check_ibus_to_enable_dual_bq(pdpm, ibus_total);
 	}
 
-	if (pdpm->cp.sc8551_charge_mode) {
+	if (pdpm->cp.sc8551_charge_mode == SC8551_CHARGE_MODE_BYPASS) {
 		ibus_limit += 300;
 		ibus_limit = min(ibus_limit, 4500);
 		//ibus_limit = min(ibus_limit, curr_fcc_limit);
@@ -1691,6 +1699,8 @@ static void usbpd_pm_check_charge_pump_model_name(struct usbpd_pm *pdpm)
 	int rc;
 
 	usbpd_check_cp_psy(pdpm);
+	if (!pdpm->cp_psy)
+		return;
 	rc = power_supply_get_property(pdpm->cp_psy,POWER_SUPPLY_PROP_MODEL_NAME,&val);
 	if (!rc) {
 		if(!strncmp("ln8000-",val.strval,7))
@@ -2006,7 +2016,7 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 						pdpm->request_current * 1000);
 			if (ret == -EBUSY && retry_count <= 3){
 				retry_count++;
-			} else if(retry_count > 3){		
+			} else if (ret == -EBUSY && retry_count > 3) {
 				pr_err("CC conminucation failed, will try to recover flash charging:%d\n",
 						ret);
 				retry_count = 0;
@@ -2135,12 +2145,12 @@ static void usbpd_pm_disconnect(struct usbpd_pm *pdpm)
 {
 	union power_supply_propval pval = {0, };
 
+	cancel_delayed_work_sync(&pdpm->pm_work);
+
 	if (pdpm->cp.sc8551_charge_mode == 1) {
-		usbpd_pm_switch_cp_charge_mode(pdpm,0);
+		usbpd_pm_switch_cp_charge_mode(pdpm, 0);
 		msleep(50);
 	}
-
-	cancel_delayed_work_sync(&pdpm->pm_work);
 
 
 #if defined(CONFIG_BQ2597X_CHARGE_PUMP_STANDALONE_MUNCH)
@@ -2174,8 +2184,9 @@ static void usbpd_pm_disconnect(struct usbpd_pm *pdpm)
 	pm_config.fc2_taper_current = TAPER_DONE_NORMAL_MA;
 
 	pval.intval = 0;
-	power_supply_set_property(pdpm->usb_psy,
-			POWER_SUPPLY_PROP_APDO_MAX, &pval);
+	if (pdpm->usb_psy)
+		power_supply_set_property(pdpm->usb_psy,
+				POWER_SUPPLY_PROP_APDO_MAX, &pval);
 	usbpd_pm_move_state(pdpm, PD_PM_STATE_ENTRY);
 }
 

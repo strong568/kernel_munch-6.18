@@ -759,7 +759,7 @@ static int fg_mac_write_block(struct bq_fg_chip *bq, u16 cmd, u8 *data, u8 len)
 
 	fg_print_buf("mac_write_block", t_buf, len + 2);
 
-	cksum = checksum(data, len + 2);
+	cksum = checksum(t_buf, len + 2);
 	t_buf[0] = cksum;
 	t_buf[1] = len + 4; /*buf length, cmd, CRC and len byte itself*/
 	/*write checksum and length*/
@@ -785,7 +785,7 @@ static int fg_get_fastcharge_mode(struct bq_fg_chip *bq)
 
 static int fg_set_fastcharge_mode(struct bq_fg_chip *bq, bool enable)
 {
-	u8 data[2];
+	u8 data[2] = {0, };
 	int ret;
 
 	data[0] = enable;
@@ -1268,7 +1268,7 @@ static int fg_read_tte(struct bq_fg_chip *bq)
 		return ret;
 	}
 
-	if (ret == 0xFFFF)
+	if (tte == 0xFFFF)
 		return -ENODATA;
 
 	return tte;
@@ -1291,7 +1291,7 @@ static int fg_read_ttf(struct bq_fg_chip *bq)
                 return ret;
         }
 
-        if (ret == 0xFFFF)
+        if (ttf == 0xFFFF)
                 return -ENODATA;
 
         return ttf;
@@ -1314,7 +1314,7 @@ static int fg_read_charging_current(struct bq_fg_chip *bq)
 		return ret;
 	}
 
-	if (ret == 0xFFFF)
+	if (cc == 0xFFFF)
 		return -ENODATA;
 
 	return cc;
@@ -1337,7 +1337,7 @@ static int fg_read_charging_voltage(struct bq_fg_chip *bq)
 		return ret;
 	}
 
-	if (ret == 0xFFFF)
+	if (cv == 0xFFFF)
 		return -ENODATA;
 
 	return cv;
@@ -1926,8 +1926,6 @@ static int fg_psy_register(struct bq_fg_chip *bq)
 
 static void fg_psy_unregister(struct bq_fg_chip *bq)
 {
-
-	power_supply_unregister(bq->fg_psy);
 }
 
 static const u8 fg_dump_regs[] = {
@@ -2488,6 +2486,9 @@ static int fg_get_raw_soc(struct bq_fg_chip *bq)
 	rm = fg_read_rm(bq);
 	fcc = fg_read_fcc(bq);
 
+	if (rm < 0 || fcc <= 0)
+		return -EINVAL;
+
 	//raw_soc = DIV_ROUND_CLOSEST(rm * 10000 / fcc, 100);
 	raw_soc = rm * 10000 / fcc;
 
@@ -2971,6 +2972,9 @@ static int bq_fg_probe(struct i2c_client *client)
 
 	memcpy(bq->regs, regs, NUM_REGS);
 
+	mutex_init(&bq->i2c_rw_lock);
+	mutex_init(&bq->data_lock);
+
 	fg_check_device(bq);
 
 	i2c_set_clientdata(client, bq);
@@ -2978,14 +2982,11 @@ static int bq_fg_probe(struct i2c_client *client)
 	bq_parse_dt(bq);
 
 	bq->regmap = devm_regmap_init_i2c(client, &i2c_bq27z561_regmap_config);
-	if (!bq->regmap)
-		return -ENODEV;
+	if (IS_ERR(bq->regmap))
+		return PTR_ERR(bq->regmap);
 
 	fg_get_manufacture_data(bq);
 	fg_set_fastcharge_mode(bq, false);
-
-	mutex_init(&bq->i2c_rw_lock);
-	mutex_init(&bq->data_lock);
 	device_init_wakeup(bq->dev, 1);
 
 	fg_psy_register(bq);
@@ -3052,6 +3053,10 @@ static void bq_fg_remove(struct i2c_client *client)
 
 static void bq_fg_shutdown(struct i2c_client *client)
 {
+	struct bq_fg_chip *bq = i2c_get_clientdata(client);
+
+	/* the I2C controller refuses transfers after its own shutdown */
+	cancel_delayed_work_sync(&bq->monitor_work);
 	bq_dbg(PR_OEM, "bq fuel gauge driver shutdown!\n");
 }
 

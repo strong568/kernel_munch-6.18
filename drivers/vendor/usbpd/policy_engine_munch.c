@@ -5439,9 +5439,11 @@ int usbpd_select_pdo(struct usbpd *pd, int pdo, int uv, int ua)
 
 out:
 	pd->send_request = false;
-	pd->last_pdo = pdo;
-	pd->last_uv = uv;
-	pd->last_ua = ua;
+	if (!ret) {
+		pd->last_pdo = pdo;
+		pd->last_uv = uv;
+		pd->last_ua = ua;
+	}
 	mutex_unlock(&pd->swap_lock);
 	return ret;
 }
