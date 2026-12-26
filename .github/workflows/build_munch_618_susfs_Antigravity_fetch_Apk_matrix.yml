@@ -1,0 +1,1594 @@
+name: Build POCO F4 (munch) Kernel 6.18 + SuSFS
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: "Nhánh mã nguồn kernel cần build"
+        required: true
+        default: "android17-6.18-munch-susfs"
+        type: string
+      build_mode:
+        description: "Chế độ build (all-3 = song song noroot + ksu-susfs + ksu-nosusfs; single = chỉ build 1 bản theo ksu_variant & enable_susfs)"
+        required: true
+        default: "all-3"
+        type: choice
+        options:
+          - all-3
+          - single
+      base_defconfig:
+        description: "Defconfig nền (mặc định gki_defconfig)"
+        required: true
+        default: "gki_defconfig"
+        type: string
+      enable_munch_camera:
+        description: "Ghép thêm munch-camera.fragment"
+        required: true
+        default: true
+        type: boolean
+      ksu_variant:
+        description: "Engine KernelSU (dùng cho ksu-susfs & ksu-nosusfs trong chế độ all-3, hoặc cho chế độ single)"
+        required: true
+        default: "keep-intree"
+        type: choice
+        options:
+          - keep-intree
+          - kowx712-ksu
+          - midori-ksu
+          - rsuntk-ksu
+          - finasu
+          - noroisu
+          - sukisu-ultra
+          - resukisu
+          - ksu-next
+          - bakasu
+          - official-ksu
+          - none
+      ksu_ref:
+        description: "Nhánh/tag/commit KSU tùy chọn (để 'auto' tự chọn theo engine)"
+        required: true
+        default: "auto"
+        type: string
+      enable_multi_manager:
+        description: "Bật CONFIG_KSU_MULTI_MANAGER_SUPPORT (và các cờ *MULTI_MANAGER*/*DYNAMIC_MANAGER*)"
+        required: true
+        default: true
+        type: boolean
+      enable_susfs:
+        description: "Tích hợp SuSFS (chỉ dùng cho chế độ single; chế độ all-3 luôn build cả ksu-susfs lẫn ksu-nosusfs)"
+        required: true
+        default: true
+        type: boolean
+      susfs_repo:
+        description: "Repo nguồn SuSFS"
+        required: true
+        default: "https://gitlab.com/simonpunk/susfs4ksu.git"
+        type: string
+      susfs_branch:
+        description: "Nhánh SuSFS ('auto' = ưu tiên gki-android17-6.18 -> *6.18* -> gki-android16-6.12)"
+        required: true
+        default: "auto"
+        type: string
+      enable_nomount:
+        description: "Tích hợp NoMount (dev branch)"
+        required: true
+        default: false
+        type: boolean
+      lto_mode:
+        description: "Chế độ LTO (config gốc là none)"
+        required: true
+        default: "none"
+        type: choice
+        options:
+          - none
+          - thin
+      disable_debug_btf:
+        description: "Tắt DWARF5/BTF để tránh lỗi pahole 1.32 và tiết kiệm ổ cứng CI"
+        required: true
+        default: true
+        type: boolean
+      fetch_ksu_managers:
+        description: "Kéo song song tất cả KSU Manager APK mới nhất và đẩy cùng Release"
+        required: true
+        default: true
+        type: boolean
+      publish_release:
+        description: "Tự động tạo GitHub Release sau khi build xong"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  ARCH: arm64
+  SUBARCH: arm64
+  LOCALVERSION: ""
+  KBUILD_BUILD_USER: strong568
+  KBUILD_BUILD_HOST: github-actions
+
+jobs:
+  prepare_matrix:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      date_str: ${{ steps.plan.outputs.date_str }}
+      tag_name: ${{ steps.plan.outputs.tag_name }}
+      effective_ksu: ${{ steps.plan.outputs.effective_ksu }}
+    steps:
+      - name: Generate Build Matrix & Release Tag
+        id: plan
+        run: |
+          set -eo pipefail
+          DATE_STR=$(date -u +"%Y%m%d-%H%M")
+          MODE="${{ inputs.build_mode }}"
+          KSU_IN="${{ inputs.ksu_variant }}"
+          SUSFS_IN="${{ inputs.enable_susfs }}"
+
+          if [ "$MODE" = "all-3" ]; then
+            EFF_KSU="$KSU_IN"
+            if [ "$EFF_KSU" = "none" ]; then
+              echo "::notice::build_mode=all-3 nhưng ksu_variant=none -> tự chuyển KSU engine cho bản ksu-susfs & ksu-nosusfs sang keep-intree."
+              EFF_KSU="keep-intree"
+            fi
+            MATRIX_JSON=$(jq -cn --arg ksu "$EFF_KSU" '[
+              {"edition":"noroot","ksu_variant":"none","enable_susfs":false},
+              {"edition":"ksu-susfs","ksu_variant":$ksu,"enable_susfs":true},
+              {"edition":"ksu-nosusfs","ksu_variant":$ksu,"enable_susfs":false}
+            ]')
+          else
+            EFF_KSU="$KSU_IN"
+            if [ "$KSU_IN" = "none" ]; then
+              ED="noroot"
+              SUSFS_BOOL="false"
+            elif [ "$SUSFS_IN" = "true" ]; then
+              ED="ksu-susfs"
+              SUSFS_BOOL="true"
+            else
+              ED="ksu-nosusfs"
+              SUSFS_BOOL="false"
+            fi
+            MATRIX_JSON=$(jq -cn --arg ed "$ED" --arg ksu "$KSU_IN" --argjson susfs "$SUSFS_BOOL" '[
+              {"edition":$ed,"ksu_variant":$ksu,"enable_susfs":$susfs}
+            ]')
+          fi
+
+          echo "date_str=$DATE_STR" >> "$GITHUB_OUTPUT"
+          echo "tag_name=munch-6.18-${DATE_STR}" >> "$GITHUB_OUTPUT"
+          echo "effective_ksu=$EFF_KSU" >> "$GITHUB_OUTPUT"
+          echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
+          echo "Planned build matrix: $MATRIX_JSON"
+
+  build:
+    name: Build ACK 6.18 (${{ matrix.edition }} / ${{ matrix.ksu_variant }})
+    needs: [prepare_matrix]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare_matrix.outputs.matrix) }}
+
+    steps:
+      - name: Free Runner Disk Space
+        run: |
+          echo "Disk space before cleanup:"
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            "$AGENT_TOOLSDIRECTORY" || true
+          echo "Disk space after cleanup:"
+          df -h
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            bc bison build-essential ccache cpio curl device-tree-compiler \
+            dwarves flex git jq libelf-dev libssl-dev lz4 pahole python3 \
+            rsync unzip xz-utils zip zstd
+
+      - name: Checkout Kernel Source (Shallow Clone)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.kernel_branch }}
+          fetch-depth: 1
+          path: kernel
+
+      - name: Setup Neutron Clang Toolchain
+        run: |
+          set -eo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/toolchain"
+          cd "$GITHUB_WORKSPACE/toolchain"
+          curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
+          chmod +x antman
+          ./antman -S=latest
+          ./antman --patch=glibc
+          echo "$GITHUB_WORKSPACE/toolchain/bin" >> "$GITHUB_PATH"
+          "$GITHUB_WORKSPACE/toolchain/bin/clang" --version
+          "$GITHUB_WORKSPACE/toolchain/bin/ld.lld" --version
+
+      - name: Setup KernelSU Engine (${{ matrix.edition }} / ${{ matrix.ksu_variant }})
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          VARIANT="${{ matrix.ksu_variant }}"
+          ENABLE_SUSFS="${{ matrix.enable_susfs }}"
+          CUSTOM_REF="${{ inputs.ksu_ref }}"
+          echo "Selected edition=${{ matrix.edition }} | KSU variant=$VARIANT (ref: $CUSTOM_REF) | enable_susfs=$ENABLE_SUSFS"
+
+          clean_existing_ksu() {
+            rm -rf KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU FinaSU drivers/kernelsu
+            sed -i '/kernelsu/d' drivers/Kconfig drivers/Makefile || true
+          }
+
+          case "$VARIANT" in
+            keep-intree)
+              if [ "$ENABLE_SUSFS" != "true" ] && grep -Eq '^config[[:space:]]+KSU_SUSFS\b' drivers/kernelsu/Kconfig 2>/dev/null; then
+                echo "In-tree drivers/kernelsu has SuSFS baked in, restoring clean non-SuSFS KSU v3 (preserving multi-manager hashes) for ksu-nosusfs..."
+                mkdir -p "$GITHUB_WORKSPACE/mm_bak"
+                cp drivers/kernelsu/manager/apk_sign.c "$GITHUB_WORKSPACE/mm_bak/apk_sign.c"
+                cp drivers/kernelsu/manager/throne_tracker.c "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c"
+                if git fetch --depth=1 origin android17-6.18 2>/dev/null; then
+                  rm -rf drivers/kernelsu
+                  git checkout FETCH_HEAD -- drivers/kernelsu
+                else
+                  clean_existing_ksu
+                  curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s main
+                fi
+                KSU_TARGET=$(readlink -f drivers/kernelsu)
+                cp "$GITHUB_WORKSPACE/mm_bak/apk_sign.c" "$KSU_TARGET/manager/apk_sign.c"
+                cp "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c" "$KSU_TARGET/manager/throne_tracker.c"
+                if ! grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_TARGET/Kconfig"; then
+                  python3 - "$KSU_TARGET/Kconfig" << 'PYEOF'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          block = (
+              "\nconfig KSU_MULTI_MANAGER_SUPPORT\n"
+              "\tbool \"Multi KernelSU manager support\"\n"
+              "\tdepends on KSU && !KSU_DISABLE_MANAGER\n"
+              "\tdefault y\n"
+              "\thelp\n"
+              "\t  Allow multiple trusted KernelSU Manager APK signatures.\n"
+          )
+          idx = s.rfind("endmenu")
+          if idx >= 0:
+              s = s[:idx] + block + "\n" + s[idx:]
+          else:
+              s = s + block
+          p.write_text(s, encoding="utf-8")
+          PYEOF
+                fi
+              else
+                echo "Keeping existing in-tree KernelSU."
+              fi
+              ;;
+            none)
+              clean_existing_ksu
+              ;;
+            kowx712-ksu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="master"
+              echo "Installing KOWX712/KernelSU (ref: $REF)..."
+              curl -LSs "https://raw.githubusercontent.com/KOWX712/KernelSU/master/kernel/setup.sh" | sh -s "$REF"
+              ;;
+            midori-ksu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="main"
+              echo "Installing midori01/KernelSU (ref: $REF)..."
+              curl -LSs "https://raw.githubusercontent.com/midori01/KernelSU/main/kernel/setup.sh" | sh -s "$REF"
+              ;;
+            rsuntk-ksu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="master"
+              echo "Installing rsuntk/KernelSU (ref: $REF)..."
+              curl -LSs "https://raw.githubusercontent.com/rsuntk/KernelSU/master/kernel/setup.sh" | sh -s "$REF"
+              ;;
+            finasu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="master"
+              echo "Installing FinaSU (ref: $REF)..."
+              curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh -s "$REF" \
+                || curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh
+              ;;
+            noroisu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="noroisu"
+              echo "Installing NoroiSU (re-noroi/KernelSU, ref: $REF)..."
+              curl -LSs "https://raw.githubusercontent.com/re-noroi/KernelSU/noroisu/kernel/setup.sh" | sh -s "$REF"
+              ;;
+            sukisu-ultra)
+              clean_existing_ksu
+              if [ "$CUSTOM_REF" != "auto" ]; then
+                curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s "$CUSTOM_REF"
+              elif [ "$ENABLE_SUSFS" = "true" ]; then
+                curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s susfs-main \
+                  || curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s main
+              else
+                curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s main
+              fi
+              ;;
+            resukisu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="main"
+              curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -s "$REF"
+              ;;
+            ksu-next)
+              clean_existing_ksu
+              if [ "$CUSTOM_REF" != "auto" ]; then
+                curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$CUSTOM_REF"
+              elif [ "$ENABLE_SUSFS" = "true" ]; then
+                curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next-susfs \
+                  || curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+              else
+                curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+              fi
+              ;;
+            bakasu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="main"
+              curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s "$REF"
+              ;;
+            official-ksu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="main"
+              curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s "$REF"
+              ;;
+          esac
+
+      - name: Verify & Fix KernelSU Kbuild & Include Paths (Linux 6.18 O=out fix)
+        if: ${{ matrix.ksu_variant != 'none' }}
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          if [ ! -e "drivers/kernelsu" ]; then
+            echo "::error::drivers/kernelsu không tồn tại sau bước cài đặt KSU."
+            exit 1
+          fi
+
+          KSU_REAL=$(readlink -f drivers/kernelsu)
+          KSU_ROOT=$(dirname "$KSU_REAL")
+          echo "Resolved KernelSU kernel dir: $KSU_REAL"
+          ls -la "$KSU_REAL"
+
+          if [ -f "$KSU_ROOT/.gitmodules" ]; then
+            echo "Initializing KernelSU git submodules..."
+            git -C "$KSU_ROOT" submodule update --init --recursive || true
+          fi
+
+          if [ -d "$KSU_REAL/uapi" ]; then
+            echo "Found uapi/ directory:"
+            ls -la "$KSU_REAL/uapi"
+          elif [ -f "$KSU_REAL/include/uapi/app_profile.h" ]; then
+            echo "Found include/uapi/app_profile.h"
+          fi
+
+          # Vá lỗi Linux 6.13+/6.18 Kbuild với O=out:
+          # Trên Linux 6.18, $(src) đã bao gồm sẵn $(srctree)/ (vd: ../drivers/kernelsu).
+          # Mọi rule viết $(srctree)/$(src) sẽ bị nở thành ../../drivers/kernelsu gây lỗi
+          # "No rule to make target '../../drivers/kernelsu/preinit/runner/runner.c'".
+          python3 - "$KSU_REAL" << 'PYEOF'
+          import sys
+          from pathlib import Path
+
+          ksu_dir = Path(sys.argv[1])
+          replacements = [
+              ("$(abs_srctree)/$(src)", "$(abspath $(src))"),
+              ("${abs_srctree}/${src}", "$(abspath $(src))"),
+              ("$(srctree)/$(src)", "$(src)"),
+              ("$(srctree)/${src}", "$(src)"),
+              ("${srctree}/$(src)", "$(src)"),
+              ("${srctree}/${src}", "$(src)"),
+          ]
+
+          for mk in sorted(ksu_dir.rglob("*")):
+              if not mk.is_file():
+                  continue
+              if mk.name not in ("Kbuild", "Makefile") and mk.suffix != ".mk":
+                  continue
+              orig = mk.read_text(encoding="utf-8", errors="ignore")
+              new = orig
+              for old_pat, new_pat in replacements:
+                  new = new.replace(old_pat, new_pat)
+              if new != orig:
+                  mk.write_text(new, encoding="utf-8")
+                  print(f"[LINUX-6.18-KBUILD-FIX] Patched double-srctree in: {mk}")
+              for idx, line in enumerate(new.splitlines(), 1):
+                  if "runner.elf" in line or "runner.c" in line:
+                      print(f"  {mk.relative_to(ksu_dir)}:{idx}: {line}")
+
+          runner_files = list(ksu_dir.rglob("runner.c"))
+          print("Located runner.c files:", [str(p) for p in runner_files])
+          PYEOF
+
+          # Đảm bảo Kbuild luôn có -I$(srctree)/drivers/kernelsu cho build out-of-tree (O=out)
+          KBUILD_FILE=""
+          [ -f "$KSU_REAL/Kbuild" ] && KBUILD_FILE="$KSU_REAL/Kbuild"
+          [ -z "$KBUILD_FILE" ] && [ -f "$KSU_REAL/Makefile" ] && KBUILD_FILE="$KSU_REAL/Makefile"
+
+          if [ -n "$KBUILD_FILE" ]; then
+            if ! grep -q 'srctree)/drivers/kernelsu' "$KBUILD_FILE"; then
+              echo "Injecting out-of-tree include flags into $KBUILD_FILE"
+              {
+                echo ""
+                echo "# Auto-added for O=out build compatibility"
+                echo 'ccflags-y += -I$(srctree)/drivers/kernelsu -I$(srctree)/drivers/kernelsu/include'
+              } >> "$KBUILD_FILE"
+            fi
+          fi
+
+      - name: Integrate SuSFS
+        if: ${{ matrix.enable_susfs && matrix.ksu_variant != 'none' }}
+        id: susfs
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          if [ -f fs/susfs.c ] && [ -f include/linux/susfs.h ]; then
+            SUSFS_VER=$(grep -Eo 'SUSFS_VERSION[[:space:]]+"[^"]+"' include/linux/susfs.h | head -n 1 | cut -d'"' -f2 || echo "unknown")
+            echo "susfs_ver=$SUSFS_VER" >> "$GITHUB_OUTPUT"
+            echo "susfs_branch=in-tree" >> "$GITHUB_OUTPUT"
+            echo "Detected in-tree SuSFS ($SUSFS_VER) already integrated, skipping kernel patch."
+            exit 0
+          fi
+
+          SUSFS_REPO="${{ inputs.susfs_repo }}"
+          REQ_BRANCH="${{ inputs.susfs_branch }}"
+
+          if [ "$REQ_BRANCH" = "auto" ]; then
+            HEADS=$(git ls-remote --heads "$SUSFS_REPO" | awk '{print $2}' | sed 's|refs/heads/||')
+            echo "Available susfs4ksu branches:"
+            echo "$HEADS"
+
+            if echo "$HEADS" | grep -qx "gki-android17-6.18"; then
+              TARGET_BRANCH="gki-android17-6.18"
+            elif echo "$HEADS" | grep -q "6\.18"; then
+              TARGET_BRANCH=$(echo "$HEADS" | grep "6\.18" | head -n 1)
+            elif echo "$HEADS" | grep -qx "gki-android16-6.12"; then
+              TARGET_BRANCH="gki-android16-6.12"
+              echo "::warning::Chưa có nhánh 6.18 trên susfs4ksu, dùng gki-android16-6.12 kèm bộ auto-resolve cho 6.18."
+            else
+              TARGET_BRANCH=$(echo "$HEADS" | grep "^gki-" | sort -V | tail -n 1)
+            fi
+          else
+            TARGET_BRANCH="$REQ_BRANCH"
+          fi
+
+          echo "Using SuSFS branch: $TARGET_BRANCH"
+          git clone --depth=1 -b "$TARGET_BRANCH" "$SUSFS_REPO" "$GITHUB_WORKSPACE/susfs4ksu"
+
+          cp -rv "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/fs/"* fs/
+          cp -rv "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/include/linux/"* include/linux/
+
+          SUSFS_VER=$(grep -Eo 'SUSFS_VERSION[[:space:]]+"[^"]+"' include/linux/susfs.h | head -n 1 | cut -d'"' -f2 || echo "unknown")
+          echo "susfs_ver=$SUSFS_VER" >> "$GITHUB_OUTPUT"
+          echo "susfs_branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "Detected SuSFS version: $SUSFS_VER"
+
+          KERNEL_PATCH=$(find "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches" -maxdepth 1 -name "50_add_susfs_in_gki-*.patch" | head -n 1)
+          if [ -z "$KERNEL_PATCH" ]; then
+            echo "::error::Không tìm thấy 50_add_susfs_in_gki-*.patch trong $TARGET_BRANCH"
+            exit 1
+          fi
+
+          echo "Applying kernel patch: $KERNEL_PATCH"
+          patch -p1 --fuzz=3 --forward < "$KERNEL_PATCH" || true
+
+          # Tự động vá 4 tệp bị reject khi port patch 6.12 lên Linux 6.18.39
+          python3 - << 'PYEOF'
+          import os
+          import re
+          from pathlib import Path
+
+          def get_func_span(text, sig_regex):
+              m = re.search(sig_regex, text, re.MULTILINE)
+              if not m:
+                  return None
+              start = m.start()
+              end_m = re.search(r'^\}', text[m.end():], re.MULTILINE)
+              if not end_m:
+                  return None
+              return start, m.end() + end_m.end()
+
+          # 1. scripts/kallsyms.c
+          if os.path.exists("scripts/kallsyms.c.rej"):
+              p = Path("scripts/kallsyms.c")
+              s = p.read_text()
+              ok1 = "ksu_susfs_symbol_hide;" in s
+              if not ok1:
+                  s2, n = re.subn(
+                      r'(static void usage\(void\))',
+                      r'static int ksu_susfs_symbol_hide;\n\n\1',
+                      s, count=1
+                  )
+                  if n:
+                      s, ok1 = s2, True
+              ok2 = "--ksu-susfs-symbol-hide" in s
+              if not ok2:
+                  s2, n = re.subn(
+                      r'(Usage: kallsyms[^\n]*?) in\.map > out\.S\\n"',
+                      r'\1 [--ksu-susfs-symbol-hide] in.map > out\.S\\n"',
+                      s, count=1
+                  )
+                  if n:
+                      s, ok2 = s2, True
+              if ok1 and ok2:
+                  p.write_text(s)
+                  os.remove("scripts/kallsyms.c.rej")
+                  print("[AUTO-FIX] Resolved scripts/kallsyms.c")
+              else:
+                  print("[AUTO-FIX FAIL] scripts/kallsyms.c:", ok1, ok2)
+
+          # 2. fs/stat.c
+          if os.path.exists("fs/stat.c.rej"):
+              p = Path("fs/stat.c")
+              s = p.read_text()
+              if '#include "mount.h"' not in s:
+                  s = s.replace('#include "internal.h"\n', '#include "internal.h"\n#include "mount.h"\n', 1)
+
+              header_block = (
+                  '#ifdef CONFIG_KSU_SUSFS\n'
+                  '#include <linux/susfs_def.h>\n'
+                  'extern struct static_key_true ksu_is_init_rc_hook_enabled;\n'
+                  'extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);\n'
+                  'extern struct static_key_true ksu_su_compat_enabled;\n'
+                  'extern bool __ksu_is_allow_uid_for_current(uid_t uid);\n'
+                  'extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);\n'
+                  '#endif\n'
+                  '#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n'
+                  'extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);\n'
+                  'extern void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask);\n'
+                  'extern u64 susfs_get_non_sus_mnt_id_unique_from_mnt(struct mount *orig_mnt);\n'
+                  '#endif\n'
+              )
+              ok1 = "susfs_sus_kstat_spoof_generic_fillattr" in s
+              if not ok1:
+                  if '#include "mount.h"\n' in s:
+                      s = s.replace('#include "mount.h"\n', '#include "mount.h"\n\n' + header_block, 1)
+                      ok1 = True
+
+              ok2 = False
+              span = get_func_span(s, r'^int vfs_getattr_nosec\(')
+              if span:
+                  fn = s[span[0]:span[1]]
+                  if "STATX_SUS_KSTAT" in fn:
+                      ok2 = True
+                  else:
+                      m_idmap = re.search(r'^(\t+idmap = mnt_idmap\(path->mnt\);\n)', fn, re.MULTILINE)
+                      m_getattr = re.search(
+                          r'^(\t+)if \(inode->i_op->getattr\)\n(\t+)return (inode->i_op->getattr\([^;]+\));',
+                          fn, re.MULTILINE
+                      )
+                      m_fill = re.search(r'^(\t+)(generic_fillattr\([^;]+\);)', fn, re.MULTILINE)
+                      if m_idmap and m_getattr and m_fill:
+                          ind = m_getattr.group(1)
+                          gcall = m_getattr.group(3)
+                          fcall = m_fill.group(2)
+                          pre_block = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                              "\tif (susfs_is_current_app_uid()) {\n"
+                              "\t\tbool is_fuse = false;\n"
+                              "\t\tif (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {\n"
+                              "\t\t\tif (!is_fuse) {\n"
+                              "\t\t\t\tstat->mnt_id = real_mount(path->mnt)->mnt_id;\n"
+                              "\t\t\t\tstat->result_mask |= STATX_SUS_KSTAT;\n"
+                              "\t\t\t}\n"
+                              "\t\t\tstat->mnt_id = real_mount(path->mnt)->mnt_id;\n"
+                              "\t\t\tstat->result_mask |= STATX_SUS_KSTAT_FUSE;\n"
+                              "\t\t}\n"
+                              "\t}\n"
+                              "#endif\n"
+                          )
+                          rep_getattr = (
+                              f"{ind}if (inode->i_op->getattr)\n"
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                              f"{ind}{{\n"
+                              f"{ind}\tint err = {gcall};\n"
+                              f"{ind}\tif (!err) {{\n"
+                              f"{ind}\t\tif (stat->result_mask & STATX_SUS_KSTAT) {{\n"
+                              f"{ind}\t\t\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);\n"
+                              f"{ind}\t\t\treturn err;\n"
+                              f"{ind}\t\t}}\n"
+                              f"{ind}\t\tif (stat->result_mask & STATX_SUS_KSTAT_FUSE) {{\n"
+                              f"{ind}\t\t\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);\n"
+                              f"{ind}\t\t\treturn err;\n"
+                              f"{ind}\t\t}}\n"
+                              f"{ind}\t}}\n"
+                              f"{ind}\treturn err;\n"
+                              f"{ind}}}\n"
+                              f"{ind}if (stat->result_mask & STATX_SUS_KSTAT) {{\n"
+                              f"{ind}\t{fcall}\n"
+                              f"{ind}\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);\n"
+                              f"{ind}\treturn 0;\n"
+                              f"{ind}}}\n"
+                              f"{ind}if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {{\n"
+                              f"{ind}\t{fcall}\n"
+                              f"{ind}\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);\n"
+                              f"{ind}\treturn 0;\n"
+                              f"{ind}}}\n"
+                              "#else\n"
+                              f"{m_getattr.group(2)}return {gcall};\n"
+                              "#endif"
+                          )
+                          fn = fn[:m_getattr.start()] + rep_getattr + fn[m_getattr.end():]
+                          fn = fn.replace(m_idmap.group(1), m_idmap.group(1) + pre_block, 1)
+                          s = s[:span[0]] + fn + s[span[1]:]
+                          ok2 = True
+                      else:
+                          print("[DUMP fs/stat.c vfs_getattr_nosec]\n" + fn)
+              if ok1 and ok2:
+                  p.write_text(s)
+                  os.remove("fs/stat.c.rej")
+                  print("[AUTO-FIX] Resolved fs/stat.c")
+              else:
+                  print("[AUTO-FIX FAIL] fs/stat.c:", ok1, ok2)
+
+          # 3. fs/namespace.c
+          if os.path.exists("fs/namespace.c.rej"):
+              p = Path("fs/namespace.c")
+              s = p.read_text()
+
+              ok4 = False
+              span4 = get_func_span(s, r'^static int mnt_alloc_group_id\(')
+              if span4:
+                  fn = s[span4[0]:span4[1]]
+                  if "DEFAULT_KSU_MNT_GROUP_ID" in fn:
+                      ok4 = True
+                  else:
+                      m = re.search(
+                          r'^(\t+)(int\s+)?(\w+)\s*=\s*ida_alloc_min\(([^,]+),\s*1,\s*([^)]+)\);',
+                          fn, re.MULTILINE
+                      )
+                      if m:
+                          ind, decl, var, ida, gfp = m.groups()
+                          decl_line = f"{ind}int {var};\n" if decl else ""
+                          rep = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                              f"{decl_line}"
+                              f"{ind}if (susfs_is_current_ksu_domain()) {{\n"
+                              f"{ind}\t{var} = ida_alloc_min({ida}, DEFAULT_KSU_MNT_GROUP_ID, {gfp});\n"
+                              f"{ind}\tgoto bypass_orig_flow;\n"
+                              f"{ind}}}\n"
+                              f"{ind}{var} = ida_alloc_min({ida}, 1, {gfp});\n"
+                              "bypass_orig_flow:\n"
+                              "#else\n"
+                              f"{m.group(0)}\n"
+                              "#endif"
+                          )
+                          fn = fn[:m.start()] + rep + fn[m.end():]
+                          s = s[:span4[0]] + fn + s[span4[1]:]
+                          ok4 = True
+                      else:
+                          print("[DUMP fs/namespace.c mnt_alloc_group_id]\n" + fn)
+
+              ok7 = False
+              span7 = get_func_span(s, r'^struct vfsmount \*vfs_create_mount\(')
+              if span7:
+                  fn = s[span7[0]:span7[1]]
+                  if "susfs_alloc_non_unshare_ksu_vfsmnt" in fn:
+                      ok7 = True
+                  else:
+                      m = re.search(r'^(\t+)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', fn, re.MULTILINE)
+                      if m:
+                          ind, args = m.groups()
+                          rep = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                              f"{ind}if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted)) {{\n"
+                              f"{ind}\tif (susfs_is_current_ksu_domain()) {{\n"
+                              f"{ind}\t\tmnt = susfs_alloc_non_unshare_ksu_vfsmnt({args});\n"
+                              f"{ind}\t\tgoto bypass_orig_flow;\n"
+                              f"{ind}\t}}\n"
+                              f"{ind}}}\n"
+                              "#endif\n"
+                              f"{m.group(0)}\n"
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                              "bypass_orig_flow:\n"
+                              "#endif"
+                          )
+                          fn = fn[:m.start()] + rep + fn[m.end():]
+                          s = s[:span7[0]] + fn + s[span7[1]:]
+                          ok7 = True
+                      else:
+                          print("[DUMP fs/namespace.c vfs_create_mount]\n" + fn)
+
+              if ok4 and ok7:
+                  p.write_text(s)
+                  os.remove("fs/namespace.c.rej")
+                  print("[AUTO-FIX] Resolved fs/namespace.c")
+              else:
+                  print("[AUTO-FIX FAIL] fs/namespace.c:", ok4, ok7)
+
+          # 4. mm/memory.c
+          if os.path.exists("mm/memory.c.rej"):
+              p = Path("mm/memory.c")
+              s = p.read_text()
+              okm = False
+              spanm = get_func_span(s, r'^static int __access_remote_vm\(')
+              if spanm:
+                  fn = s[spanm[0]:spanm[1]]
+                  if "SUSFS_IS_INODE_SUS_MAP" in fn:
+                      okm = True
+                  else:
+                      m = re.search(
+                          r'^(\t+)(struct\s+page\s*\*\s*)?(\w+)\s*=\s*(get_user_page_vma_remote\([^;]+\));',
+                          fn, re.MULTILINE
+                      )
+                      if m:
+                          ind, decl, var, gcall = m.groups()
+                          decl_line = f"{ind}struct page *{var} = NULL;\n" if decl else ""
+                          rep = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+                              f"{decl_line}"
+                              f"{ind}if (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\n"
+                              f"{ind}\tbreak;\n"
+                              f"{ind}{var} = {gcall};\n"
+                              "#else\n"
+                              f"{m.group(0)}\n"
+                              "#endif"
+                          )
+                          fn = fn[:m.start()] + rep + fn[m.end():]
+                          s = s[:spanm[0]] + fn + s[spanm[1]:]
+                          okm = True
+                      else:
+                          print("[DUMP mm/memory.c __access_remote_vm]\n" + fn)
+              if okm:
+                  p.write_text(s)
+                  os.remove("mm/memory.c.rej")
+                  print("[AUTO-FIX] Resolved mm/memory.c")
+              else:
+                  print("[AUTO-FIX FAIL] mm/memory.c")
+          PYEOF
+
+          REJ_FILES=$(find . -name "*.rej" || true)
+          if [ -n "$REJ_FILES" ]; then
+            mkdir -p "$GITHUB_WORKSPACE/susfs_rejects"
+            for f in $REJ_FILES; do
+              echo "=== REJECT: $f ==="
+              cat "$f"
+              cp --parents "$f" "$GITHUB_WORKSPACE/susfs_rejects/"
+            done
+            echo "has_rejects=true" >> "$GITHUB_OUTPUT"
+            echo "::error::Vẫn còn hunk SuSFS chưa tự vá được trên 6.18.39. Xem phần [DUMP ...] ở log trên."
+            exit 1
+          fi
+          echo "All SuSFS patches resolved cleanly for 6.18.39!"
+
+      - name: Upload SuSFS Rejects on Failure
+        if: failure() && steps.susfs.outputs.has_rejects == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: susfs-rejects
+          path: susfs_rejects/
+
+      - name: Port Driver-Side SuSFS & Verify KSU ABI Compatibility
+        if: ${{ matrix.enable_susfs && matrix.ksu_variant != 'none' }}
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          if [ ! -e "drivers/kernelsu" ] || [ ! -f "fs/susfs.c" ]; then
+            exit 0
+          fi
+
+          KSU_REAL=$(readlink -f drivers/kernelsu)
+          KSU_PATCH=""
+
+          # Nếu fork KSU ngoài chưa có sẵn config KSU_SUSFS (vd: NoroiSU, KOWX712, MidoriSU, Official KSU),
+          # tự tải 10_enable_susfs_for_ksu.patch từ susfs4ksu rồi auto-port bằng port_susfs_ksu.py
+          if ! grep -Eq '^config[[:space:]]+KSU_SUSFS\b' "$KSU_REAL/Kconfig" 2>/dev/null; then
+            if [ ! -d "$GITHUB_WORKSPACE/susfs4ksu" ]; then
+              SUSFS_REPO="${{ inputs.susfs_repo }}"
+              REQ_BRANCH="${{ inputs.susfs_branch }}"
+              if [ "$REQ_BRANCH" = "auto" ]; then
+                HEADS=$(git ls-remote --heads "$SUSFS_REPO" | awk '{print $2}' | sed 's|refs/heads/||')
+                if echo "$HEADS" | grep -qx "gki-android17-6.18"; then
+                  TARGET_BRANCH="gki-android17-6.18"
+                elif echo "$HEADS" | grep -q "6\.18"; then
+                  TARGET_BRANCH=$(echo "$HEADS" | grep "6\.18" | head -n 1)
+                elif echo "$HEADS" | grep -qx "gki-android16-6.12"; then
+                  TARGET_BRANCH="gki-android16-6.12"
+                else
+                  TARGET_BRANCH=$(echo "$HEADS" | grep "^gki-" | sort -V | tail -n 1)
+                fi
+              else
+                TARGET_BRANCH="$REQ_BRANCH"
+              fi
+              echo "Cloning susfs4ksu ($TARGET_BRANCH) to fetch 10_enable_susfs_for_ksu.patch..."
+              git clone --depth=1 -b "$TARGET_BRANCH" "$SUSFS_REPO" "$GITHUB_WORKSPACE/susfs4ksu"
+            fi
+            KSU_PATCH=$(find "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/KernelSU" -maxdepth 1 -name "10_enable_susfs_for_ksu.patch" 2>/dev/null | head -n 1 || true)
+            if [ -z "$KSU_PATCH" ]; then
+              echo "::error::Không tìm thấy 10_enable_susfs_for_ksu.patch trong susfs4ksu"
+              exit 1
+            fi
+          fi
+
+          python3 .github/scripts/port_susfs_ksu.py "$KSU_REAL" "$(pwd)" "$KSU_PATCH"
+
+          # Đảm bảo không còn double-srctree sau khi áp patch Kbuild
+          python3 - "$KSU_REAL" << 'PYEOF'
+          import sys
+          from pathlib import Path
+          ksu_dir = Path(sys.argv[1])
+          for mk in sorted(ksu_dir.rglob("*")):
+              if mk.is_file() and (mk.name in ("Kbuild", "Makefile") or mk.suffix == ".mk"):
+                  s = mk.read_text(encoding="utf-8", errors="ignore")
+                  n = s.replace("$(abs_srctree)/$(src)", "$(abspath $(src))").replace("$(srctree)/$(src)", "$(src)")
+                  if n != s:
+                      mk.write_text(n, encoding="utf-8")
+                      print(f"[LINUX-6.18-KBUILD-FIX] Re-patched: {mk}")
+          PYEOF
+
+      - name: Integrate NoMount (Optional)
+        if: ${{ inputs.enable_nomount }}
+        working-directory: kernel
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash || true
+
+      - name: Configure Kernel (.config via merge_config.sh)
+        id: cfg
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          mkdir -p out
+
+          BASE_CFG="arch/arm64/configs/${{ inputs.base_defconfig }}"
+          MUNCH_FRAG="arch/arm64/configs/munch.fragment"
+          CAM_FRAG="arch/arm64/configs/munch-camera.fragment"
+
+          for f in "$BASE_CFG" "$MUNCH_FRAG"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Không tìm thấy tệp cấu hình bắt buộc: $f"
+              ls -la arch/arm64/configs/
+              exit 1
+            fi
+          done
+
+          FRAGMENTS=("$BASE_CFG" "$MUNCH_FRAG")
+          if [ "${{ inputs.enable_munch_camera }}" = "true" ] && [ -f "$CAM_FRAG" ]; then
+            FRAGMENTS+=("$CAM_FRAG")
+          fi
+
+          echo "Merging config fragments: ${FRAGMENTS[*]}"
+          bash ./scripts/kconfig/merge_config.sh -m -O out "${FRAGMENTS[@]}"
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" olddefconfig
+
+          # Tắt WERROR & LOCALVERSION_AUTO (bỏ hậu tố -g<hash>-dirty), giữ IKCONFIG
+          ./scripts/config --file out/.config \
+            --disable WERROR \
+            --disable LOCALVERSION_AUTO \
+            --enable IKCONFIG \
+            --enable IKCONFIG_PROC
+
+          if [ "${{ inputs.disable_debug_btf }}" = "true" ]; then
+            ./scripts/config --file out/.config \
+              --disable DEBUG_INFO_BTF \
+              --disable DEBUG_INFO_BTF_MODULES \
+              --disable DEBUG_INFO_DWARF5 \
+              --enable DEBUG_INFO_NONE
+          fi
+
+          if [ "${{ inputs.lto_mode }}" = "thin" ]; then
+            ./scripts/config --file out/.config \
+              --disable LTO_NONE \
+              --enable LTO_CLANG_THIN
+          else
+            ./scripts/config --file out/.config \
+              --enable LTO_NONE \
+              --disable LTO_CLANG_THIN \
+              --disable LTO_CLANG_FULL
+          fi
+
+          if [ "${{ matrix.ksu_variant }}" != "none" ]; then
+            ./scripts/config --file out/.config --enable KSU
+
+            if [ "${{ inputs.enable_multi_manager }}" = "true" ]; then
+              ./scripts/config --file out/.config --enable KSU_MULTI_MANAGER_SUPPORT
+              KSU_REAL=$(readlink -f drivers/kernelsu)
+              if [ -f "$KSU_REAL/Kconfig" ]; then
+                MM_SYMS=$(grep -Eo '^config[[:space:]]+[A-Z0-9_]*(MULTI|DYNAMIC)_MANAGER[A-Z0-9_]*' "$KSU_REAL/Kconfig" | awk '{print $2}' || true)
+                for sym in $MM_SYMS; do
+                  echo "Enabling multi/dynamic-manager symbol from Kconfig: $sym"
+                  ./scripts/config --file out/.config --enable "$sym"
+                done
+              fi
+            fi
+          else
+            ./scripts/config --file out/.config --disable KSU
+          fi
+
+          if [ "${{ matrix.enable_susfs }}" = "true" ] && [ "${{ matrix.ksu_variant }}" != "none" ]; then
+            ./scripts/config --file out/.config \
+              --enable KSU_SUSFS \
+              --enable KSU_SUSFS_SUS_PATH \
+              --enable KSU_SUSFS_SUS_MOUNT \
+              --enable KSU_SUSFS_SUS_KSTAT \
+              --enable KSU_SUSFS_SPOOF_UNAME \
+              --enable KSU_SUSFS_ENABLE_LOG \
+              --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              --enable KSU_SUSFS_OPEN_REDIRECT \
+              --enable KSU_SUSFS_SUS_MAP \
+              --enable KSU_SUSFS_PRIORITY_UID_FILTER
+
+            KSU_REAL=$(readlink -f drivers/kernelsu)
+            if [ -f "$KSU_REAL/Kconfig" ] && grep -Eq '^config[[:space:]]+KSU_HOOK_SUSFS_INLINE\b' "$KSU_REAL/Kconfig"; then
+              if [ ! -f "$KSU_REAL/tools/check_susfs_inline.sh" ] || bash "$KSU_REAL/tools/check_susfs_inline.sh" "$(pwd)"; then
+                echo "Enabling KSU_HOOK_SUSFS_INLINE (direct SuSFS inline hook backend)"
+                ./scripts/config --file out/.config \
+                  --disable KSU_HOOK_TRACEPOINT \
+                  --enable KSU_HOOK_SUSFS_INLINE
+              fi
+            fi
+          else
+            ./scripts/config --file out/.config --disable KSU_SUSFS
+            if [ -e drivers/kernelsu ]; then
+              KSU_REAL=$(readlink -f drivers/kernelsu)
+              if [ -f "$KSU_REAL/Kconfig" ] && grep -Eq '^config[[:space:]]+KSU_HOOK_TRACEPOINT\b' "$KSU_REAL/Kconfig"; then
+                ./scripts/config --file out/.config \
+                  --disable KSU_HOOK_SUSFS_INLINE \
+                  --enable KSU_HOOK_TRACEPOINT
+              fi
+            fi
+          fi
+
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            ./scripts/config --file out/.config --enable FS_NOMOUNT
+          fi
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" olddefconfig
+          echo "=== Active KSU / Multi-Manager / SuSFS / NoMount configs ==="
+          grep -E "^CONFIG_(KSU|.*MULTI_MANAGER|SUSFS|FS_NOMOUNT|LTO|WERROR|LOCALVERSION|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL)" out/.config || true
+
+      - name: Compile Kernel (Image, DTB, DTBO)
+        id: compile
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          if ! make -j"$(nproc)" O=out \
+            ARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            LOCALVERSION="" \
+            Image qcom/sm8250-xiaomi-munch.dtb 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
+            echo "========== SUMMARY OF BUILD ERRORS =========="
+            grep -n -B 8 -A 2 -E ": (fatal )?error:|\*\*\*|Error 1|Stop\.|No rule to make target|not found" "$GITHUB_WORKSPACE/build.log" | tail -n 80 || true
+            exit 1
+          fi
+
+          KVER=$(cat out/include/config/kernel.release)
+          echo "kver=$KVER" >> "$GITHUB_OUTPUT"
+          echo "Built kernel release: $KVER"
+
+          ls -lh out/arch/arm64/boot/Image
+
+          # Ưu tiên đúng sm8250-xiaomi-munch-base.dtb (tránh nhầm bản đã gộp sẵn overlay)
+          if [ -f out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dtb ]; then
+            DTB_FILE="out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dtb"
+          elif [ -f out/arch/arm64/boot/dtb ]; then
+            DTB_FILE="out/arch/arm64/boot/dtb"
+          else
+            DTB_FILE=$(find out/arch/arm64/boot/dts -type f -iname "*munch*base*.dtb" | head -n 1 || true)
+            [ -z "$DTB_FILE" ] && DTB_FILE=$(find out/arch/arm64/boot/dts -type f -iname "*munch*.dtb" | head -n 1 || true)
+          fi
+
+          if [ -z "$DTB_FILE" ]; then
+            echo "::error::Không tìm thấy tệp .dtb của munch trong out/arch/arm64/boot/dts"
+            exit 1
+          fi
+          echo "Selected DTB: $DTB_FILE"
+          cp "$DTB_FILE" "$GITHUB_WORKSPACE/dtb"
+
+          # Ưu tiên đúng sm8250-xiaomi-munch-overlay.dtbo để đóng dtbo.img
+          if [ -f out/arch/arm64/boot/dtbo.img ]; then
+            cp out/arch/arm64/boot/dtbo.img "$GITHUB_WORKSPACE/dtbo.img"
+          else
+            if [ -f out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtbo ]; then
+              DTBO_ARRAY=("out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtbo")
+            else
+              mapfile -t DTBO_ARRAY < <(find out/arch/arm64/boot/dts -type f -iname "*munch*.dtbo" | sort)
+            fi
+            if [ "${#DTBO_ARRAY[@]}" -eq 0 ]; then
+              echo "::error::Không tìm thấy tệp .dtbo của munch để tạo dtbo.img"
+              exit 1
+            fi
+            echo "Packing dtbo.img from:"
+            printf '  %s\n' "${DTBO_ARRAY[@]}"
+            (curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+/refs/heads/main/utils/src/mkdtboimg.py?format=TEXT" \
+              || curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+/refs/heads/master/utils/src/mkdtboimg.py?format=TEXT") \
+              | base64 -d > "$GITHUB_WORKSPACE/mkdtboimg.py"
+            python3 "$GITHUB_WORKSPACE/mkdtboimg.py" create "$GITHUB_WORKSPACE/dtbo.img" --page_size=4096 "${DTBO_ARRAY[@]}"
+          fi
+
+          ls -lh out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/dtb" "$GITHUB_WORKSPACE/dtbo.img"
+
+      - name: Package AnyKernel3 Zip
+        id: pkg
+        run: |
+          set -eo pipefail
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "$GITHUB_WORKSPACE/AnyKernel3"
+          cd "$GITHUB_WORKSPACE/AnyKernel3"
+          rm -rf .git README.md anykernel.sh modules patch ramdisk
+
+          EDITION="${{ matrix.edition }}"
+          KVER="${{ steps.compile.outputs.kver }}"
+          KSU_TAG="${{ matrix.ksu_variant }}"
+          SUSFS_VER="${{ steps.susfs.outputs.susfs_ver }}"
+          SUSFS_BRANCH="${{ steps.susfs.outputs.susfs_branch }}"
+          DATE_STR="${{ needs.prepare_matrix.outputs.date_str }}"
+
+          SUSFS_ACTIVE="false"
+          if [ "${{ matrix.enable_susfs }}" = "true" ] && grep -q '^CONFIG_KSU_SUSFS=y$' "$GITHUB_WORKSPACE/kernel/out/.config"; then
+            SUSFS_ACTIVE="true"
+          fi
+
+          if [ "$EDITION" = "noroot" ] || [ "$KSU_TAG" = "none" ]; then
+            LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | NoRoot"
+            ZIP_NAME="POCOF4-${KVER}-noroot-${DATE_STR}.zip"
+          elif [ "$SUSFS_ACTIVE" = "true" ]; then
+            LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | ${KSU_TAG} + SuSFS-${SUSFS_VER}"
+            ZIP_NAME="POCOF4-${KVER}-${KSU_TAG}-SuSFS-${SUSFS_VER}-${DATE_STR}.zip"
+          else
+            LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | ${KSU_TAG} (NoSuSFS)"
+            ZIP_NAME="POCOF4-${KVER}-${KSU_TAG}-NoSuSFS-${DATE_STR}.zip"
+          fi
+
+          cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" ./Image
+          cp "$GITHUB_WORKSPACE/dtb" ./dtb
+          cp "$GITHUB_WORKSPACE/dtbo.img" ./dtbo.img
+
+          cat << EOF > anykernel.sh
+          ### AnyKernel3 script for ACK 6.18 on the POCO F4 (munch)
+          ## AnyKernel3 by osm0sis @ xda-developers
+
+          properties() { '
+          kernel.string=${LABEL}
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=munch
+          device.name2=munchin
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          ## boot: Image, the ramdisk of the slot stays
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          SLOT_SELECT=active;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=0;
+          NO_MAGISK_CHECK=1;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+
+          ## vendor_boot: dtb, the ramdisk of the slot stays
+          BLOCK=vendor_boot;
+          reset_ak;
+
+          split_boot;
+          # the command line of the stock kernel has a bounce buffer of 4 MiB only
+          patch_cmdline "swiotlb=2048" "";
+          patch_cmdline "panic=5" "panic=5";
+          # debug switches of older zips of this kernel
+          patch_cmdline "nmi_watchdog=panic" "";
+          patch_cmdline "sysctl.kernel.softlockup_panic=1" "";
+          flash_boot;
+
+          ## dtbo
+          flash_generic dtbo;
+          EOF
+
+          zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" . -x "*.git*"
+          (cd "$GITHUB_WORKSPACE" && sha256sum "$ZIP_NAME" > "${ZIP_NAME}.sha256")
+          cp "$GITHUB_WORKSPACE/kernel/out/.config" "$GITHUB_WORKSPACE/config-${EDITION}.txt"
+
+          cat << EOF > "$GITHUB_WORKSPACE/meta-${EDITION}.env"
+          EDITION=${EDITION}
+          KVER=${KVER}
+          KSU_VARIANT=${KSU_TAG}
+          SUSFS_ACTIVE=${SUSFS_ACTIVE}
+          SUSFS_VER=${SUSFS_VER:-N/A}
+          SUSFS_BRANCH=${SUSFS_BRANCH:-N/A}
+          ZIP_NAME=${ZIP_NAME}
+          EOF
+
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "$GITHUB_WORKSPACE/$ZIP_NAME"
+
+      - name: Upload Build Artifact (${{ matrix.edition }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.edition }}
+          retention-days: 7
+          path: |
+            ${{ steps.pkg.outputs.zip_name }}
+            ${{ steps.pkg.outputs.zip_name }}.sha256
+            config-${{ matrix.edition }}.txt
+            meta-${{ matrix.edition }}.env
+
+  fetch_managers:
+    name: Fetch Latest KSU Manager APKs (Parallel)
+    if: ${{ inputs.fetch_ksu_managers }}
+    runs-on: ubuntu-24.04
+    outputs:
+      manager_count: ${{ steps.fetch.outputs.manager_count }}
+
+    steps:
+      - name: Fetch Latest Manager APKs (Releases & Actions)
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          mkdir -p apk_output
+
+          REPOS=(
+            "rsuntk/KernelSU"
+            "tiann/KernelSU"
+            "Baka-SU/BakaSU"
+            "SukiSU-Ultra/SukiSU-Ultra"
+            "ReSukiSU/ReSukiSU"
+            "backslashxx/KernelSU"
+            "KernelSU-Next/KernelSU-Next"
+            "KOWX712/KernelSU"
+            "midori01/KernelSU"
+            "LyraVoid/FinaSU"
+            "re-noroi/KernelSU"
+          )
+
+          # ----------------------------------------------------
+          # 1. Quét Releases từ các repo GitHub
+          # ----------------------------------------------------
+          for repo in "${REPOS[@]}"; do
+            echo "========================================"
+            echo "[*] Processing Release: $repo"
+            OWNER="${repo%%/*}"
+
+            API_URL="https://api.github.com/repos/${repo}/releases"
+            DATA=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "$API_URL" || true)
+
+            IS_ARRAY=$(echo "$DATA" | jq -r 'if type == "array" then "yes" else "no" end' 2>/dev/null || echo "no")
+            if [ "$IS_ARRAY" != "yes" ]; then
+              ERR_MSG=$(echo "$DATA" | jq -r '.message // "Invalid JSON response"' 2>/dev/null || echo "unknown")
+              echo "Skipping Release for $repo (API Message: $ERR_MSG)"
+              continue
+            fi
+
+            # Xử lý tách riêng BakaSU và ReSukiSU tại repo Baka-SU/BakaSU
+            if [[ "$repo" == "Baka-SU/BakaSU" ]]; then
+              BAKA_REL_URL=$(echo "$DATA" | jq -r '
+                [ .[].assets[]? | select(.name | test("bakasu.*\\.apk$"; "i")) ] | first | .browser_download_url // empty
+              ')
+              BAKA_REL_NAME=$(echo "$DATA" | jq -r '
+                [ .[].assets[]? | select(.name | test("bakasu.*\\.apk$"; "i")) ] | first | .name // empty
+              ')
+
+              RESUKI_REL_URL=$(echo "$DATA" | jq -r '
+                [ .[].assets[]? | select(.name | test("resuki.*\\.apk$|ksu.*\\.apk$"; "i")) ] | first | .browser_download_url // empty
+              ')
+              RESUKI_REL_NAME=$(echo "$DATA" | jq -r '
+                [ .[].assets[]? | select(.name | test("resuki.*\\.apk$|ksu.*\\.apk$"; "i")) ] | first | .name // empty
+              ')
+
+              if [ -n "$BAKA_REL_URL" ]; then
+                echo "Downloading: Release_BakaSU_${BAKA_REL_NAME}"
+                curl -fLSs -o "apk_output/Release_BakaSU_${BAKA_REL_NAME}" "$BAKA_REL_URL" || true
+              fi
+
+              if [ -n "$RESUKI_REL_URL" ]; then
+                echo "Downloading: Release_ReSukiSU_${RESUKI_REL_NAME}"
+                curl -fLSs -o "apk_output/Release_ReSukiSU_${RESUKI_REL_NAME}" "$RESUKI_REL_URL" || true
+              fi
+
+              if [ -z "$BAKA_REL_URL" ] && [ -z "$RESUKI_REL_URL" ]; then
+                GENERIC_APK=$(echo "$DATA" | jq -c '
+                  [ .[].assets[]? | select(.name | test("arm64.*\\.apk$|\\.apk$"; "i")) ] | first // empty
+                ')
+                GEN_URL=$(echo "$GENERIC_APK" | jq -r '.browser_download_url // empty')
+                GEN_NAME=$(echo "$GENERIC_APK" | jq -r '.name // empty')
+                if [ -n "$GEN_URL" ]; then
+                  echo "Downloading generic BakaSU release: $GEN_NAME"
+                  curl -fLSs -o "apk_output/Release_${GEN_NAME}" "$GEN_URL" || true
+                fi
+              fi
+              continue
+            fi
+
+            # Ưu tiên arm64-v8a, fallback sang universal hoặc apk bất kỳ
+            ASSET_INFO=$(echo "$DATA" | jq -c '
+              [ .[] | select(type == "object") | {
+                  tag: .tag_name,
+                  asset: (
+                    (.assets[]? | select(.name | test("arm64-v8a.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("universal.*\\.apk$"; "i"))) //
+                    (.assets[]? | select(.name | test("\\.apk$"; "i")))
+                  )
+                }
+              ] | map(select(.asset != null)) | first // empty
+            ')
+
+            APK_URL=$(echo "$ASSET_INFO" | jq -r '.asset.browser_download_url // empty')
+            RAW_FILE_NAME=$(echo "$ASSET_INFO" | jq -r '.asset.name // empty')
+            VERSION_TAG=$(echo "$ASSET_INFO" | jq -r '.tag // empty')
+
+            if [ -n "$APK_URL" ]; then
+              case "$repo" in
+                "SukiSU-Ultra/SukiSU-Ultra")
+                  FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}"
+                  ;;
+                "ReSukiSU/ReSukiSU")
+                  FILE_NAME="Release_ReSukiSU_${RAW_FILE_NAME}"
+                  ;;
+                "KernelSU-Next/KernelSU-Next")
+                  FILE_NAME="Release_KernelSU_Next_${VERSION_TAG}.apk"
+                  ;;
+                "midori01/KernelSU")
+                  FILE_NAME="Release_midori01_${RAW_FILE_NAME}"
+                  ;;
+                "LyraVoid/FinaSU")
+                  FILE_NAME="Release_FinaSU_${RAW_FILE_NAME}"
+                  ;;
+                "KOWX712/KernelSU")
+                  FILE_NAME="Release_KOWX_${RAW_FILE_NAME}"
+                  ;;
+                "re-noroi/KernelSU")
+                  FILE_NAME="Release_NoroiSU_${RAW_FILE_NAME}"
+                  ;;
+                *)
+                  FILE_NAME="Release_${OWNER}_Manager_${VERSION_TAG}.apk"
+                  ;;
+              esac
+
+              echo "Downloading: $FILE_NAME"
+              curl -fLSs -o "apk_output/$FILE_NAME" "$APK_URL" || wget -q -O "apk_output/$FILE_NAME" "$APK_URL" || true
+
+              if [ -s "apk_output/$FILE_NAME" ]; then
+                echo "Saved: apk_output/$FILE_NAME"
+              else
+                rm -f "apk_output/$FILE_NAME"
+              fi
+            else
+              echo "No APK asset found in Release of $repo"
+            fi
+          done
+
+          # ----------------------------------------------------
+          # 2. Lấy APK Action đặc thù từ Baka-SU/BakaSU (BakaSU, ReSukiSU, Spoofed)
+          # ----------------------------------------------------
+          echo "========================================"
+          echo "[*] Fetching Actions Runs from Baka-SU/BakaSU (Success & Main branch only)..."
+
+          BAKA_RUNS_JSON=$(curl -sL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&conclusion=success&branch=main&per_page=30" || true)
+
+          FOUND_BAKA=0
+          FOUND_RESUKI=0
+          FOUND_SPOOFED=0
+
+          for RUN_ID in $(echo "$BAKA_RUNS_JSON" | jq -r '.workflow_runs[]? | select(.event != "pull_request") | .id' 2>/dev/null || true); do
+            [ "$FOUND_BAKA" -eq 1 ] && [ "$FOUND_RESUKI" -eq 1 ] && [ "$FOUND_SPOOFED" -eq 1 ] && break
+            [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ] && continue
+
+            echo "[*] Checking BakaSU Run ID: $RUN_ID"
+            ART_JSON=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs/${RUN_ID}/artifacts" || true)
+
+            for b64 in $(echo "$ART_JSON" | jq -r '.artifacts[]? | select(.expired == false) | @base64' 2>/dev/null || true); do
+              [ -z "$b64" ] && continue
+              _decoded=$(echo "$b64" | base64 --decode 2>/dev/null || true)
+              ART_NAME=$(echo "$_decoded" | jq -r '.name // empty')
+              ART_URL=$(echo "$_decoded" | jq -r '.archive_download_url // empty')
+
+              [ -z "$ART_URL" ] && continue
+
+              IS_SPOOFED=0
+              IS_RESUKI=0
+              IS_NORMAL=0
+
+              if echo "$ART_NAME" | grep -qi "spoof"; then
+                [ "$FOUND_SPOOFED" -eq 1 ] && continue
+                IS_SPOOFED=1
+              elif echo "$ART_NAME" | grep -qi "resuki"; then
+                [ "$FOUND_RESUKI" -eq 1 ] && continue
+                IS_RESUKI=1
+              elif echo "$ART_NAME" | grep -qiE "manager|apk"; then
+                [ "$FOUND_BAKA" -eq 1 ] && continue
+                IS_NORMAL=1
+              else
+                continue
+              fi
+
+              TMP_ZIP="temp_bakasu_$$.zip"
+              TMP_DIR="ext_bakasu_$$"
+
+              if curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "$TMP_ZIP" "$ART_URL" && [ -s "$TMP_ZIP" ]; then
+                mkdir -p "$TMP_DIR"
+                if unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/"; then
+                  TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | grep -i "arm64-v8a-release" | head -n 1 || true)
+                  [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | grep -i "arm64.*release" | head -n 1 || true)
+                  [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -v -i "\.pr" | head -n 1 || true)
+
+                  if [ -n "$TARGET_APK" ]; then
+                    RAW_NAME=$(basename "$TARGET_APK")
+
+                    if [ "$IS_SPOOFED" -eq 1 ]; then
+                      cp "$TARGET_APK" "apk_output/Action_Spoofed_BakaSU_${RAW_NAME}"
+                      echo "Saved Spoofed BakaSU: apk_output/Action_Spoofed_BakaSU_${RAW_NAME}"
+                      FOUND_SPOOFED=1
+                    elif [ "$IS_RESUKI" -eq 1 ]; then
+                      cp "$TARGET_APK" "apk_output/Action_ReSukiSU_${RAW_NAME}"
+                      echo "Saved ReSukiSU: apk_output/Action_ReSukiSU_${RAW_NAME}"
+                      FOUND_RESUKI=1
+                    elif [ "$IS_NORMAL" -eq 1 ]; then
+                      if echo "$RAW_NAME" | grep -qi "resuki"; then
+                        if [ "$FOUND_RESUKI" -eq 0 ]; then
+                          cp "$TARGET_APK" "apk_output/Action_ReSukiSU_${RAW_NAME}"
+                          echo "Saved ReSukiSU (fallback): apk_output/Action_ReSukiSU_${RAW_NAME}"
+                          FOUND_RESUKI=1
+                        fi
+                      else
+                        cp "$TARGET_APK" "apk_output/Action_BakaSU_${RAW_NAME}"
+                        echo "Saved BakaSU: apk_output/Action_BakaSU_${RAW_NAME}"
+                        FOUND_BAKA=1
+                      fi
+                    fi
+                  fi
+                fi
+                rm -rf "$TMP_DIR"
+              fi
+              rm -f "$TMP_ZIP"
+            done
+          done
+
+          # ----------------------------------------------------
+          # 3. Hàm quét Actions Artifacts chung cho tất cả các repo còn lại
+          # ----------------------------------------------------
+          fetch_latest_action_apk() {
+            local REPO="$1"
+            local PREFIX="$2"
+
+            echo "========================================"
+            echo "[*] Fetching latest Actions artifact from $REPO..."
+
+            local RUNS_JSON
+            RUNS_JSON=$(curl -sL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/actions/runs?status=completed&conclusion=success&per_page=15" || true)
+
+            local MSG
+            MSG=$(echo "$RUNS_JSON" | jq -r '.message // empty' 2>/dev/null || true)
+            if [ -n "$MSG" ]; then
+              echo "Skipping Actions for $REPO (API Message: $MSG)"
+              return
+            fi
+
+            local FOUND=0
+            for RUN_ID in $(echo "$RUNS_JSON" | jq -r '.workflow_runs[]? | select(.event != "pull_request") | .id' 2>/dev/null || true); do
+              [ "$FOUND" -eq 1 ] && break
+              [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ] && continue
+
+              local ART_JSON
+              ART_JSON=$(curl -sL \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts" || true)
+
+              local DL_URL
+              DL_URL=$(echo "$ART_JSON" | jq -r '
+                [ .artifacts[]? | select(.expired == false and (.name | test("manager|apk|ksu|sukisu|finasu|midori"; "i"))) ]
+                | first | .archive_download_url // empty
+              ' 2>/dev/null || true)
+
+              if [ -n "$DL_URL" ]; then
+                echo "[*] Found valid artifact in Run ID: $RUN_ID. Downloading..."
+                local TMP_ZIP="temp_act_$$.zip"
+                local TMP_DIR="ext_act_$$"
+
+                if curl -fLSs \
+                  -H "Authorization: Bearer $GH_TOKEN" \
+                  -H "Accept: application/vnd.github+json" \
+                  -o "$TMP_ZIP" \
+                  "$DL_URL" && [ -s "$TMP_ZIP" ]; then
+                  mkdir -p "$TMP_DIR"
+                  if unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/"; then
+                    local TARGET_APK
+                    TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -iE "arm64-v8a|arm64" | head -n 1 || true)
+                    [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | head -n 1 || true)
+                    [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | head -n 1 || true)
+
+                    if [ -n "$TARGET_APK" ]; then
+                      local ORIG_NAME
+                      ORIG_NAME=$(basename "$TARGET_APK")
+                      local FINAL_NAME="Action_${PREFIX}_${ORIG_NAME}"
+                      cp "$TARGET_APK" "apk_output/$FINAL_NAME"
+                      echo "Saved Action APK: apk_output/$FINAL_NAME"
+                      FOUND=1
+                    else
+                      echo "Zip from Run ID $RUN_ID had no .apk inside."
+                    fi
+                  fi
+                  rm -rf "$TMP_DIR"
+                fi
+                rm -f "$TMP_ZIP"
+              fi
+            done
+
+            if [ "$FOUND" -eq 0 ]; then
+              echo "No active APK artifact found in recent runs of $REPO"
+            fi
+          }
+
+          ACTION_REPOS=(
+            "tiann/KernelSU:tiann"
+            "rsuntk/KernelSU:rsuntk"
+            "SukiSU-Ultra/SukiSU-Ultra:SukiSU"
+            "ReSukiSU/ReSukiSU:ReSukiSU"
+            "backslashxx/KernelSU:backslashxx"
+            "KernelSU-Next/KernelSU-Next:KernelSU_Next"
+            "KOWX712/KernelSU:KOWX"
+            "midori01/KernelSU:midori01"
+            "LyraVoid/FinaSU:FinaSU"
+            "re-noroi/KernelSU:NoroiSU"
+          )
+
+          for entry in "${ACTION_REPOS[@]}"; do
+            REPO_NAME="${entry%%:*}"
+            FILE_PREFIX="${entry##*:}"
+            fetch_latest_action_apk "$REPO_NAME" "$FILE_PREFIX"
+          done
+
+          echo "========================================"
+          COUNT=$(find apk_output -type f -name "*.apk" | wc -l)
+          echo "Total APKs fetched: $COUNT"
+          echo "manager_count=$COUNT" >> "$GITHUB_OUTPUT"
+          ls -lh apk_output/ || true
+
+      - name: Upload KSU Manager APKs Artifact
+        if: ${{ steps.fetch.outputs.manager_count != '0' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU_Managers_All
+          path: apk_output/*.apk
+          retention-days: 7
+
+  publish_release:
+    name: Publish Combined GitHub Release (All Kernels + KSU Managers)
+    needs: [prepare_matrix, build, fetch_managers]
+    if: ${{ !cancelled() && inputs.publish_release && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download All Kernel Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kernel-*
+          merge-multiple: true
+          path: release_files/kernels
+
+      - name: Download KSU Manager APKs Artifact
+        if: ${{ inputs.fetch_ksu_managers && needs.fetch_managers.result == 'success' && needs.fetch_managers.outputs.manager_count != '0' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: KernelSU_Managers_All
+          path: release_files/managers
+
+      - name: Publish Combined GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eo pipefail
+          shopt -s nullglob
+
+          TAG="${{ needs.prepare_matrix.outputs.tag_name }}"
+          EFF_KSU="${{ needs.prepare_matrix.outputs.effective_ksu }}"
+          BUILD_MODE="${{ inputs.build_mode }}"
+
+          ASSETS=()
+          EDITION_ROWS=""
+          MAIN_KVER=""
+          KERNEL_COUNT=0
+
+          for ed in noroot ksu-nosusfs ksu-susfs; do
+            META="release_files/kernels/meta-${ed}.env"
+            [ -f "$META" ] || continue
+            # shellcheck disable=SC1090
+            source "$META"
+            [ -z "$MAIN_KVER" ] && MAIN_KVER="$KVER"
+
+            ZIP_PATH="release_files/kernels/${ZIP_NAME}"
+            SHA_PATH="release_files/kernels/${ZIP_NAME}.sha256"
+            if [ -f "$ZIP_PATH" ]; then
+              ASSETS+=("$ZIP_PATH")
+              KERNEL_COUNT=$((KERNEL_COUNT + 1))
+            fi
+            [ -f "$SHA_PATH" ] && ASSETS+=("$SHA_PATH")
+
+            if [ "$SUSFS_ACTIVE" = "true" ]; then
+              SUSFS_CELL="\`${SUSFS_VER}\` (${SUSFS_BRANCH})"
+            else
+              SUSFS_CELL="Off"
+            fi
+            EDITION_ROWS+="| \`${EDITION}\` | \`${KSU_VARIANT}\` | ${SUSFS_CELL} | \`${ZIP_NAME}\` |"$'\n'
+          done
+
+          if [ "$KERNEL_COUNT" -eq 0 ]; then
+            echo "::error::Không tìm thấy file zip kernel nào trong release_files/kernels/"
+            ls -la release_files/kernels/ || true
+            exit 1
+          fi
+
+          APK_LIST=""
+          APK_COUNT=0
+          for apk in release_files/managers/*.apk; do
+            ASSETS+=("$apk")
+            APK_LIST+="- \`$(basename "$apk")\`"$'\n'
+            APK_COUNT=$((APK_COUNT + 1))
+          done
+
+          NOTES_FILE="$GITHUB_WORKSPACE/release_notes.md"
+          {
+            echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
+            echo "- **Branch:** \`${{ inputs.kernel_branch }}\`"
+            echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
+            echo "- **KSU Engine:** \`${EFF_KSU}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)"
+            echo "- **NoMount:** \`${{ inputs.enable_nomount }}\` | **LTO:** \`${{ inputs.lto_mode }}\`"
+            echo ""
+            echo "### Các bản Kernel trong Release (${KERNEL_COUNT} bản)"
+            echo "| Phiên bản | KSU Engine | SuSFS | File Zip |"
+            echo "| :--- | :--- | :--- | :--- |"
+            printf "%s" "$EDITION_ROWS"
+            echo ""
+            echo "> Sao lưu 3 phân vùng \`boot\`, \`vendor_boot\`, \`dtbo\` trước khi flash."
+          } > "$NOTES_FILE"
+
+          if [ "$APK_COUNT" -gt 0 ]; then
+            {
+              echo ""
+              echo "### KSU Manager APKs đi kèm (${APK_COUNT} file mới nhất từ Release & CI Actions)"
+              printf "%s" "$APK_LIST"
+            } >> "$NOTES_FILE"
+          fi
+
+          if [ "$BUILD_MODE" = "all-3" ]; then
+            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — NoRoot + ${EFF_KSU} (SuSFS & NoSuSFS)"
+          else
+            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} (${EFF_KSU})"
+          fi
+
+          echo "Publishing release $TAG with ${#ASSETS[@]} assets (${KERNEL_COUNT} kernels + ${APK_COUNT} APKs)..."
+          gh release create "$TAG" \
+            -R "$GITHUB_REPOSITORY" \
+            --target "${{ inputs.kernel_branch }}" \
+            "${ASSETS[@]}" \
+            --title "$REL_TITLE" \
+            --notes-file "$NOTES_FILE"
