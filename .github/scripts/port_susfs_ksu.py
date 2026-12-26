@@ -954,7 +954,7 @@ int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 }"""
     new_s, n = re.subn(
         r"int ksu_handle_setresuid\([^)]*\)\s*\{.*?\n\}",
-        new_body,
+        lambda _m: new_body,
         s,
         count=1,
         flags=re.DOTALL,
