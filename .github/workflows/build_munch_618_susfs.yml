@@ -6,7 +6,7 @@ on:
       kernel_branch:
         description: "Nhánh mã nguồn kernel cần build"
         required: true
-        default: "android17-6.18"
+        default: "android17-6.18-munch-susfs"
         type: string
       base_defconfig:
         description: "Defconfig nền (mặc định gki_defconfig)"
@@ -21,9 +21,10 @@ on:
       ksu_variant:
         description: "Engine KernelSU"
         required: true
-        default: "finasu"
+        default: "keep-intree"
         type: choice
         options:
+          - keep-intree
           - finasu
           - noroisu
           - sukisu-ultra
@@ -31,7 +32,6 @@ on:
           - ksu-next
           - bakasu
           - official-ksu
-          - keep-intree
           - none
       ksu_ref:
         description: "Nhánh/tag/commit KSU tùy chọn (để 'auto' tự chọn theo engine)"
@@ -298,11 +298,19 @@ jobs:
           fi
 
       - name: Integrate SuSFS
-        if: ${{ inputs.enable_susfs }}
+        if: ${{ inputs.enable_susfs && inputs.ksu_variant != 'none' }}
         id: susfs
         working-directory: kernel
         run: |
           set -eo pipefail
+          if [ -f fs/susfs.c ] && [ -f include/linux/susfs.h ]; then
+            SUSFS_VER=$(grep -Eo 'SUSFS_VERSION[[:space:]]+"[^"]+"' include/linux/susfs.h | head -n 1 | cut -d'"' -f2 || echo "unknown")
+            echo "susfs_ver=$SUSFS_VER" >> "$GITHUB_OUTPUT"
+            echo "susfs_branch=in-tree" >> "$GITHUB_OUTPUT"
+            echo "Detected in-tree SuSFS ($SUSFS_VER) already integrated, skipping kernel patch."
+            exit 0
+          fi
+
           SUSFS_REPO="${{ inputs.susfs_repo }}"
           REQ_BRANCH="${{ inputs.susfs_branch }}"
 
@@ -726,22 +734,21 @@ jobs:
             ./scripts/config --file out/.config --disable KSU
           fi
 
-          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+          if [ "${{ inputs.enable_susfs }}" = "true" ] && [ "${{ inputs.ksu_variant }}" != "none" ]; then
             ./scripts/config --file out/.config \
               --enable KSU_SUSFS \
               --enable KSU_SUSFS_SUS_PATH \
               --enable KSU_SUSFS_SUS_MOUNT \
-              --enable KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
-              --enable KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
               --enable KSU_SUSFS_SUS_KSTAT \
-              --enable KSU_SUSFS_TRY_UMOUNT \
-              --enable KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
               --enable KSU_SUSFS_SPOOF_UNAME \
               --enable KSU_SUSFS_ENABLE_LOG \
               --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
               --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
               --enable KSU_SUSFS_OPEN_REDIRECT \
-              --enable KSU_SUSFS_SUS_MAP
+              --enable KSU_SUSFS_SUS_MAP \
+              --enable KSU_SUSFS_PRIORITY_UID_FILTER
+          else
+            ./scripts/config --file out/.config --disable KSU_SUSFS
           fi
 
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
@@ -761,7 +768,7 @@ jobs:
             ARCH=arm64 \
             LLVM=1 \
             LLVM_IAS=1 \
-            Image dtbs 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
+            Image qcom/sm8250-xiaomi-munch.dtb 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
             echo "========== SUMMARY OF BUILD ERRORS =========="
             grep -n -B 8 -A 2 -E ": (fatal )?error:|\*\*\*|Error 1|Stop\.|No rule to make target|not found" "$GITHUB_WORKSPACE/build.log" | tail -n 80 || true
             exit 1
@@ -805,7 +812,8 @@ jobs:
             fi
             echo "Packing dtbo.img from:"
             printf '  %s\n' "${DTBO_ARRAY[@]}"
-            curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+/refs/heads/main/utils/src/mkdtboimg.py?format=TEXT" \
+            (curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+/refs/heads/main/utils/src/mkdtboimg.py?format=TEXT" \
+              || curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+/refs/heads/master/utils/src/mkdtboimg.py?format=TEXT") \
               | base64 -d > "$GITHUB_WORKSPACE/mkdtboimg.py"
             python3 "$GITHUB_WORKSPACE/mkdtboimg.py" create "$GITHUB_WORKSPACE/dtbo.img" --page_size=4096 "${DTBO_ARRAY[@]}"
           fi
@@ -912,6 +920,8 @@ jobs:
           TAG="${{ steps.pkg.outputs.tag_name }}"
           ZIP="${{ steps.pkg.outputs.zip_name }}"
           gh release create "$TAG" \
+            -R "$GITHUB_REPOSITORY" \
+            --target "${{ inputs.kernel_branch }}" \
             "$GITHUB_WORKSPACE/$ZIP" \
             "$GITHUB_WORKSPACE/${ZIP}.sha256" \
             --title "POCO F4 (munch) ${{ steps.compile.outputs.kver }} (${{ inputs.ksu_variant }})" \
