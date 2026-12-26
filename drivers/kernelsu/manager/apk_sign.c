@@ -105,6 +105,8 @@ static const char *const ksu_multi_manager_hashes[] = {
     "f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b",
     "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549",
     "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba",
+    "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458",
+    "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42",
 };
 
 static bool ksu_match_manager_hash(const char *hash_str, const char *expected_sha256)
