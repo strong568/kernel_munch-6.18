@@ -216,7 +216,7 @@ jobs:
               ;;
           esac
 
-      - name: Verify & Fix KernelSU Include Paths (O=out fix)
+      - name: Verify & Fix KernelSU Kbuild & Include Paths (Linux 6.18 O=out fix)
         if: ${{ inputs.ksu_variant != 'none' }}
         working-directory: kernel
         run: |
@@ -227,18 +227,59 @@ jobs:
           fi
 
           KSU_REAL=$(readlink -f drivers/kernelsu)
+          KSU_ROOT=$(dirname "$KSU_REAL")
           echo "Resolved KernelSU kernel dir: $KSU_REAL"
           ls -la "$KSU_REAL"
 
-          # Kiểm tra uapi/app_profile.h (nguyên nhân lỗi biên dịch ở lần chạy trước)
+          if [ -f "$KSU_ROOT/.gitmodules" ]; then
+            echo "Initializing KernelSU git submodules..."
+            git -C "$KSU_ROOT" submodule update --init --recursive || true
+          fi
+
           if [ -d "$KSU_REAL/uapi" ]; then
             echo "Found uapi/ directory:"
             ls -la "$KSU_REAL/uapi"
           elif [ -f "$KSU_REAL/include/uapi/app_profile.h" ]; then
             echo "Found include/uapi/app_profile.h"
-          else
-            echo "::warning::Không thấy thư mục uapi/ trong $KSU_REAL (nếu dùng KSU cấu trúc cũ thì bình thường)."
           fi
+
+          # Vá lỗi Linux 6.13+/6.18 Kbuild với O=out:
+          # Trên Linux 6.18, $(src) đã bao gồm sẵn $(srctree)/ (vd: ../drivers/kernelsu).
+          # Mọi rule viết $(srctree)/$(src) sẽ bị nở thành ../../drivers/kernelsu gây lỗi
+          # "No rule to make target '../../drivers/kernelsu/preinit/runner/runner.c'".
+          python3 - "$KSU_REAL" << 'PYEOF'
+          import sys
+          from pathlib import Path
+
+          ksu_dir = Path(sys.argv[1])
+          replacements = [
+              ("$(abs_srctree)/$(src)", "$(abspath $(src))"),
+              ("${abs_srctree}/${src}", "$(abspath $(src))"),
+              ("$(srctree)/$(src)", "$(src)"),
+              ("$(srctree)/${src}", "$(src)"),
+              ("${srctree}/$(src)", "$(src)"),
+              ("${srctree}/${src}", "$(src)"),
+          ]
+
+          for mk in sorted(ksu_dir.rglob("*")):
+              if not mk.is_file():
+                  continue
+              if mk.name not in ("Kbuild", "Makefile") and mk.suffix != ".mk":
+                  continue
+              orig = mk.read_text(encoding="utf-8", errors="ignore")
+              new = orig
+              for old_pat, new_pat in replacements:
+                  new = new.replace(old_pat, new_pat)
+              if new != orig:
+                  mk.write_text(new, encoding="utf-8")
+                  print(f"[LINUX-6.18-KBUILD-FIX] Patched double-srctree in: {mk}")
+              for idx, line in enumerate(new.splitlines(), 1):
+                  if "runner.elf" in line or "runner.c" in line:
+                      print(f"  {mk.relative_to(ksu_dir)}:{idx}: {line}")
+
+          runner_files = list(ksu_dir.rglob("runner.c"))
+          print("Located runner.c files:", [str(p) for p in runner_files])
+          PYEOF
 
           # Đảm bảo Kbuild luôn có -I$(srctree)/drivers/kernelsu cho build out-of-tree (O=out)
           KBUILD_FILE=""
@@ -276,7 +317,7 @@ jobs:
               TARGET_BRANCH=$(echo "$HEADS" | grep "6\.18" | head -n 1)
             elif echo "$HEADS" | grep -qx "gki-android16-6.12"; then
               TARGET_BRANCH="gki-android16-6.12"
-              echo "::warning::Chưa có nhánh 6.18 trên susfs4ksu, tự lùi về gki-android16-6.12 (có thể phát sinh .rej)."
+              echo "::warning::Chưa có nhánh 6.18 trên susfs4ksu, dùng gki-android16-6.12 kèm bộ auto-resolve cho 6.18."
             else
               TARGET_BRANCH=$(echo "$HEADS" | grep "^gki-" | sort -V | tail -n 1)
             fi
@@ -302,8 +343,7 @@ jobs:
           fi
 
           echo "Applying kernel patch: $KERNEL_PATCH"
-          PATCH_FAILED=0
-          patch -p1 --fuzz=3 --forward < "$KERNEL_PATCH" || PATCH_FAILED=1
+          patch -p1 --fuzz=3 --forward < "$KERNEL_PATCH" || true
 
           KSU_DIR=""
           for d in FinaSU KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU drivers/kernelsu; do
@@ -319,12 +359,277 @@ jobs:
               echo "KSU tree ($KSU_DIR) already has native SuSFS support, skipping 10_enable_susfs_for_ksu.patch."
             else
               echo "Applying KSU SuSFS patch in $KSU_DIR"
-              (cd "$KSU_DIR" && patch -p1 --fuzz=3 --forward < "$KSU_PATCH") || PATCH_FAILED=1
+              (cd "$KSU_DIR" && patch -p1 --fuzz=3 --forward < "$KSU_PATCH") || true
             fi
           fi
 
+          # Tự động vá 4 tệp bị reject khi port patch 6.12 lên Linux 6.18.39
+          python3 - << 'PYEOF'
+          import os
+          import re
+          from pathlib import Path
+
+          def get_func_span(text, sig_regex):
+              m = re.search(sig_regex, text, re.MULTILINE)
+              if not m:
+                  return None
+              start = m.start()
+              end_m = re.search(r'^\}', text[m.end():], re.MULTILINE)
+              if not end_m:
+                  return None
+              return start, m.end() + end_m.end()
+
+          # 1. scripts/kallsyms.c
+          if os.path.exists("scripts/kallsyms.c.rej"):
+              p = Path("scripts/kallsyms.c")
+              s = p.read_text()
+              ok1 = "ksu_susfs_symbol_hide;" in s
+              if not ok1:
+                  s2, n = re.subn(
+                      r'(static void usage\(void\))',
+                      r'static int ksu_susfs_symbol_hide;\n\n\1',
+                      s, count=1
+                  )
+                  if n:
+                      s, ok1 = s2, True
+              ok2 = "--ksu-susfs-symbol-hide" in s
+              if not ok2:
+                  s2, n = re.subn(
+                      r'(Usage: kallsyms[^\n]*?) in\.map > out\.S\\n"',
+                      r'\1 [--ksu-susfs-symbol-hide] in.map > out\.S\\n"',
+                      s, count=1
+                  )
+                  if n:
+                      s, ok2 = s2, True
+              if ok1 and ok2:
+                  p.write_text(s)
+                  os.remove("scripts/kallsyms.c.rej")
+                  print("[AUTO-FIX] Resolved scripts/kallsyms.c")
+              else:
+                  print("[AUTO-FIX FAIL] scripts/kallsyms.c:", ok1, ok2)
+
+          # 2. fs/stat.c
+          if os.path.exists("fs/stat.c.rej"):
+              p = Path("fs/stat.c")
+              s = p.read_text()
+              if '#include "mount.h"' not in s:
+                  s = s.replace('#include "internal.h"\n', '#include "internal.h"\n#include "mount.h"\n', 1)
+
+              header_block = (
+                  '#ifdef CONFIG_KSU_SUSFS\n'
+                  '#include <linux/susfs_def.h>\n'
+                  'extern struct static_key_true ksu_is_init_rc_hook_enabled;\n'
+                  'extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);\n'
+                  'extern struct static_key_true ksu_su_compat_enabled;\n'
+                  'extern bool __ksu_is_allow_uid_for_current(uid_t uid);\n'
+                  'extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);\n'
+                  '#endif\n'
+                  '#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n'
+                  'extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);\n'
+                  'extern void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask);\n'
+                  'extern u64 susfs_get_non_sus_mnt_id_unique_from_mnt(struct mount *orig_mnt);\n'
+                  '#endif\n'
+              )
+              ok1 = "susfs_sus_kstat_spoof_generic_fillattr" in s
+              if not ok1:
+                  if '#include "mount.h"\n' in s:
+                      s = s.replace('#include "mount.h"\n', '#include "mount.h"\n\n' + header_block, 1)
+                      ok1 = True
+
+              ok2 = False
+              span = get_func_span(s, r'^int vfs_getattr_nosec\(')
+              if span:
+                  fn = s[span[0]:span[1]]
+                  if "STATX_SUS_KSTAT" in fn:
+                      ok2 = True
+                  else:
+                      m_idmap = re.search(r'^(\t+idmap = mnt_idmap\(path->mnt\);\n)', fn, re.MULTILINE)
+                      m_getattr = re.search(
+                          r'^(\t+)if \(inode->i_op->getattr\)\n(\t+)return (inode->i_op->getattr\([^;]+\));',
+                          fn, re.MULTILINE
+                      )
+                      m_fill = re.search(r'^(\t+)(generic_fillattr\([^;]+\);)', fn, re.MULTILINE)
+                      if m_idmap and m_getattr and m_fill:
+                          ind = m_getattr.group(1)
+                          gcall = m_getattr.group(3)
+                          fcall = m_fill.group(2)
+                          pre_block = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                              "\tif (susfs_is_current_app_uid()) {\n"
+                              "\t\tbool is_fuse = false;\n"
+                              "\t\tif (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {\n"
+                              "\t\t\tif (!is_fuse) {\n"
+                              "\t\t\t\tstat->mnt_id = real_mount(path->mnt)->mnt_id;\n"
+                              "\t\t\t\tstat->result_mask |= STATX_SUS_KSTAT;\n"
+                              "\t\t\t}\n"
+                              "\t\t\tstat->mnt_id = real_mount(path->mnt)->mnt_id;\n"
+                              "\t\t\tstat->result_mask |= STATX_SUS_KSTAT_FUSE;\n"
+                              "\t\t}\n"
+                              "\t}\n"
+                              "#endif\n"
+                          )
+                          rep_getattr = (
+                              f"{ind}if (inode->i_op->getattr)\n"
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                              f"{ind}{{\n"
+                              f"{ind}\tint err = {gcall};\n"
+                              f"{ind}\tif (!err) {{\n"
+                              f"{ind}\t\tif (stat->result_mask & STATX_SUS_KSTAT) {{\n"
+                              f"{ind}\t\t\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);\n"
+                              f"{ind}\t\t\treturn err;\n"
+                              f"{ind}\t\t}}\n"
+                              f"{ind}\t\tif (stat->result_mask & STATX_SUS_KSTAT_FUSE) {{\n"
+                              f"{ind}\t\t\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);\n"
+                              f"{ind}\t\t\treturn err;\n"
+                              f"{ind}\t\t}}\n"
+                              f"{ind}\t}}\n"
+                              f"{ind}\treturn err;\n"
+                              f"{ind}}}\n"
+                              f"{ind}if (stat->result_mask & STATX_SUS_KSTAT) {{\n"
+                              f"{ind}\t{fcall}\n"
+                              f"{ind}\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);\n"
+                              f"{ind}\treturn 0;\n"
+                              f"{ind}}}\n"
+                              f"{ind}if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {{\n"
+                              f"{ind}\t{fcall}\n"
+                              f"{ind}\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);\n"
+                              f"{ind}\treturn 0;\n"
+                              f"{ind}}}\n"
+                              "#else\n"
+                              f"{m_getattr.group(2)}return {gcall};\n"
+                              "#endif"
+                          )
+                          fn = fn[:m_getattr.start()] + rep_getattr + fn[m_getattr.end():]
+                          fn = fn.replace(m_idmap.group(1), m_idmap.group(1) + pre_block, 1)
+                          s = s[:span[0]] + fn + s[span[1]:]
+                          ok2 = True
+                      else:
+                          print("[DUMP fs/stat.c vfs_getattr_nosec]\n" + fn)
+              if ok1 and ok2:
+                  p.write_text(s)
+                  os.remove("fs/stat.c.rej")
+                  print("[AUTO-FIX] Resolved fs/stat.c")
+              else:
+                  print("[AUTO-FIX FAIL] fs/stat.c:", ok1, ok2)
+
+          # 3. fs/namespace.c
+          if os.path.exists("fs/namespace.c.rej"):
+              p = Path("fs/namespace.c")
+              s = p.read_text()
+
+              ok4 = False
+              span4 = get_func_span(s, r'^static int mnt_alloc_group_id\(')
+              if span4:
+                  fn = s[span4[0]:span4[1]]
+                  if "DEFAULT_KSU_MNT_GROUP_ID" in fn:
+                      ok4 = True
+                  else:
+                      m = re.search(
+                          r'^(\t+)(int\s+)?(\w+)\s*=\s*ida_alloc_min\(([^,]+),\s*1,\s*([^)]+)\);',
+                          fn, re.MULTILINE
+                      )
+                      if m:
+                          ind, decl, var, ida, gfp = m.groups()
+                          decl_line = f"{ind}int {var};\n" if decl else ""
+                          rep = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                              f"{decl_line}"
+                              f"{ind}if (susfs_is_current_ksu_domain()) {{\n"
+                              f"{ind}\t{var} = ida_alloc_min({ida}, DEFAULT_KSU_MNT_GROUP_ID, {gfp});\n"
+                              f"{ind}\tgoto bypass_orig_flow;\n"
+                              f"{ind}}}\n"
+                              f"{ind}{var} = ida_alloc_min({ida}, 1, {gfp});\n"
+                              "bypass_orig_flow:\n"
+                              "#else\n"
+                              f"{m.group(0)}\n"
+                              "#endif"
+                          )
+                          fn = fn[:m.start()] + rep + fn[m.end():]
+                          s = s[:span4[0]] + fn + s[span4[1]:]
+                          ok4 = True
+                      else:
+                          print("[DUMP fs/namespace.c mnt_alloc_group_id]\n" + fn)
+
+              ok7 = False
+              span7 = get_func_span(s, r'^struct vfsmount \*vfs_create_mount\(')
+              if span7:
+                  fn = s[span7[0]:span7[1]]
+                  if "susfs_alloc_non_unshare_ksu_vfsmnt" in fn:
+                      ok7 = True
+                  else:
+                      m = re.search(r'^(\t+)mnt\s*=\s*alloc_vfsmnt\(([^;]+)\);', fn, re.MULTILINE)
+                      if m:
+                          ind, args = m.groups()
+                          rep = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                              f"{ind}if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted)) {{\n"
+                              f"{ind}\tif (susfs_is_current_ksu_domain()) {{\n"
+                              f"{ind}\t\tmnt = susfs_alloc_non_unshare_ksu_vfsmnt({args});\n"
+                              f"{ind}\t\tgoto bypass_orig_flow;\n"
+                              f"{ind}\t}}\n"
+                              f"{ind}}}\n"
+                              "#endif\n"
+                              f"{m.group(0)}\n"
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                              "bypass_orig_flow:\n"
+                              "#endif"
+                          )
+                          fn = fn[:m.start()] + rep + fn[m.end():]
+                          s = s[:span7[0]] + fn + s[span7[1]:]
+                          ok7 = True
+                      else:
+                          print("[DUMP fs/namespace.c vfs_create_mount]\n" + fn)
+
+              if ok4 and ok7:
+                  p.write_text(s)
+                  os.remove("fs/namespace.c.rej")
+                  print("[AUTO-FIX] Resolved fs/namespace.c")
+              else:
+                  print("[AUTO-FIX FAIL] fs/namespace.c:", ok4, ok7)
+
+          # 4. mm/memory.c
+          if os.path.exists("mm/memory.c.rej"):
+              p = Path("mm/memory.c")
+              s = p.read_text()
+              okm = False
+              spanm = get_func_span(s, r'^static int __access_remote_vm\(')
+              if spanm:
+                  fn = s[spanm[0]:spanm[1]]
+                  if "SUSFS_IS_INODE_SUS_MAP" in fn:
+                      okm = True
+                  else:
+                      m = re.search(
+                          r'^(\t+)(struct\s+page\s*\*\s*)?(\w+)\s*=\s*(get_user_page_vma_remote\([^;]+\));',
+                          fn, re.MULTILINE
+                      )
+                      if m:
+                          ind, decl, var, gcall = m.groups()
+                          decl_line = f"{ind}struct page *{var} = NULL;\n" if decl else ""
+                          rep = (
+                              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+                              f"{decl_line}"
+                              f"{ind}if (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\n"
+                              f"{ind}\tbreak;\n"
+                              f"{ind}{var} = {gcall};\n"
+                              "#else\n"
+                              f"{m.group(0)}\n"
+                              "#endif"
+                          )
+                          fn = fn[:m.start()] + rep + fn[m.end():]
+                          s = s[:spanm[0]] + fn + s[spanm[1]:]
+                          okm = True
+                      else:
+                          print("[DUMP mm/memory.c __access_remote_vm]\n" + fn)
+              if okm:
+                  p.write_text(s)
+                  os.remove("mm/memory.c.rej")
+                  print("[AUTO-FIX] Resolved mm/memory.c")
+              else:
+                  print("[AUTO-FIX FAIL] mm/memory.c")
+          PYEOF
+
           REJ_FILES=$(find . -name "*.rej" || true)
-          if [ -n "$REJ_FILES" ] || [ "$PATCH_FAILED" -ne 0 ]; then
+          if [ -n "$REJ_FILES" ]; then
             mkdir -p "$GITHUB_WORKSPACE/susfs_rejects"
             for f in $REJ_FILES; do
               echo "=== REJECT: $f ==="
@@ -332,9 +637,10 @@ jobs:
               cp --parents "$f" "$GITHUB_WORKSPACE/susfs_rejects/"
             done
             echo "has_rejects=true" >> "$GITHUB_OUTPUT"
-            echo "::error::SuSFS patch có hunk bị reject trên 6.18.39. Tải artifact 'susfs-rejects' để xem chi tiết."
+            echo "::error::Vẫn còn hunk SuSFS chưa tự vá được trên 6.18.39. Xem phần [DUMP ...] ở log trên."
             exit 1
           fi
+          echo "All SuSFS patches resolved cleanly for 6.18.39!"
 
       - name: Upload SuSFS Rejects on Failure
         if: failure() && steps.susfs.outputs.has_rejects == 'true'
@@ -451,11 +757,15 @@ jobs:
         working-directory: kernel
         run: |
           set -eo pipefail
-          make -j"$(nproc)" O=out \
+          if ! make -j"$(nproc)" O=out \
             ARCH=arm64 \
             LLVM=1 \
             LLVM_IAS=1 \
-            Image dtbs
+            Image dtbs 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
+            echo "========== SUMMARY OF BUILD ERRORS =========="
+            grep -n -B 8 -A 2 -E ": (fatal )?error:|\*\*\*|Error 1|Stop\.|No rule to make target|not found" "$GITHUB_WORKSPACE/build.log" | tail -n 80 || true
+            exit 1
+          fi
 
           KVER=$(cat out/include/config/kernel.release)
           echo "kver=$KVER" >> "$GITHUB_OUTPUT"
