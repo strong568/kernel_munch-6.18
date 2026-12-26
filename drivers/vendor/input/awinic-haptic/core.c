@@ -247,6 +247,97 @@ static int aw_haptic_reset(struct i2c_client *i2c)
 			     "no AW86927 (%d)\n", id);
 }
 
+static void aw_vibrator_trigger(struct aw86927 *haptic, bool enable)
+{
+	hrtimer_cancel(&haptic->timer);
+
+	if (enable) {
+		if (haptic->duration <= 0)
+			haptic->duration = 50;
+		haptic->state = 1;
+		if (haptic->ram_init) {
+			haptic->activate_mode = AW86927_ACTIVATE_RAM_LOOP_MODE;
+			haptic->effect_id = haptic->info.effect_id_boundary;
+		} else {
+			haptic->activate_mode = AW86927_ACTIVATE_CONT_MODE;
+		}
+	} else {
+		haptic->state = 0;
+	}
+
+	queue_work(haptic->work_queue, &haptic->vibrator_work);
+}
+
+static ssize_t duration_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+	struct aw86927 *haptic = container_of(cdev, struct aw86927, cdev);
+
+	return sysfs_emit(buf, "%d\n", haptic->duration);
+}
+
+static ssize_t duration_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+	struct aw86927 *haptic = container_of(cdev, struct aw86927, cdev);
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	if (val > 15000)
+		val = 15000;
+
+	haptic->duration = val;
+	return count;
+}
+static DEVICE_ATTR_RW(duration);
+
+static ssize_t activate_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+	struct aw86927 *haptic = container_of(cdev, struct aw86927, cdev);
+
+	return sysfs_emit(buf, "%d\n", haptic->state);
+}
+
+static ssize_t activate_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+	struct aw86927 *haptic = container_of(cdev, struct aw86927, cdev);
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	aw_vibrator_trigger(haptic, val != 0);
+	return count;
+}
+static DEVICE_ATTR_RW(activate);
+
+static struct attribute *aw_vibrator_attrs[] = {
+	&dev_attr_duration.attr,
+	&dev_attr_activate.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(aw_vibrator);
+
+static void aw_vibrator_brightness_set(struct led_classdev *cdev,
+				       enum led_brightness level)
+{
+	struct aw86927 *haptic = container_of(cdev, struct aw86927, cdev);
+
+	aw_vibrator_trigger(haptic, level != LED_OFF);
+}
+
 static void aw_haptic_destroy_workqueue(void *wq)
 {
 	destroy_workqueue(wq);
@@ -303,6 +394,17 @@ static int aw_haptic_probe(struct i2c_client *i2c)
 	/* Measures the resonance of the motor, then loads the waveforms later */
 	aw86927_haptic_init(haptic);
 	aw86927_ram_init(haptic);
+
+	/* Expose /sys/class/leds/vibrator for recovery (TWRP) compatibility */
+	if (IS_ENABLED(CONFIG_LEDS_CLASS)) {
+		haptic->cdev.name = "vibrator";
+		haptic->cdev.brightness_set = aw_vibrator_brightness_set;
+		haptic->cdev.groups = aw_vibrator_groups;
+		ret = devm_led_classdev_register(&i2c->dev, &haptic->cdev);
+		if (ret)
+			dev_warn(&i2c->dev, "failed to register vibrator led classdev: %d\n",
+				 ret);
+	}
 
 	/* The name the vendor vibrator HAL looks for */
 	input->name = AW_HAPTIC_NAME;

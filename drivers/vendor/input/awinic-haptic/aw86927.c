@@ -2326,8 +2326,11 @@ irqreturn_t aw86927_irq(int irq, void *data)
 	atomic_set(&aw86927->is_in_rtp_loop, 1);
 	aw_info("%s enter\n", __func__);
 	ret = aw86927_get_irq_state(aw86927);
-	if (ret < 0)
+	if (ret < 0) {
+		atomic_set(&aw86927->is_in_rtp_loop, 0);
+		wake_up_interruptible(&aw86927->wait_q);
 		return IRQ_HANDLED;
+	}
 	/* Also set when the playback is done */
 	if (ret & AW86927_SYSINT_ERROR) {
 		aw86927->rtp_routine_on = 0;
@@ -2480,9 +2483,13 @@ int aw86927_haptics_upload_effect(struct input_dev *dev,
 	if (hrtimer_active(&aw86927->timer)) {
 		rem = hrtimer_get_remaining(&aw86927->timer);
 		time_us = ktime_to_us(rem);
-		aw_info("waiting for playing clear sequence: %lld us\n",
-			time_us);
-		usleep_range(time_us, time_us + 100);
+		if (time_us > 0) {
+			if (time_us > 50000)
+				time_us = 50000;
+			aw_info("waiting for playing clear sequence: %lld us\n",
+				time_us);
+			usleep_range(time_us, time_us + 100);
+		}
 	}
 	aw_dbg("%s: effect->type=0x%x,FF_CONSTANT=0x%x,FF_PERIODIC=0x%x\n",
 		__func__, effect->type, FF_CONSTANT, FF_PERIODIC);
@@ -2504,10 +2511,14 @@ int aw86927_haptics_upload_effect(struct input_dev *dev,
 
 	if (aw86927->effect_type == FF_CONSTANT) {
 		aw_dbg("%s: effect_type is  FF_CONSTANT!\n", __func__);
-		/*cont mode set duration */
+		/* cont mode fallback when RAM firmware is unavailable (e.g. TWRP) */
 		aw86927->duration = effect->replay.length;
-		aw86927->activate_mode = AW86927_ACTIVATE_RAM_LOOP_MODE;
-		aw86927->effect_id = aw86927->info.effect_id_boundary;
+		if (aw86927->ram_init) {
+			aw86927->activate_mode = AW86927_ACTIVATE_RAM_LOOP_MODE;
+			aw86927->effect_id = aw86927->info.effect_id_boundary;
+		} else {
+			aw86927->activate_mode = AW86927_ACTIVATE_CONT_MODE;
+		}
 
 	} else if (aw86927->effect_type == FF_PERIODIC) {
 		if (aw86927->effects_count == 0) {
@@ -2590,8 +2601,8 @@ int aw86927_haptics_playback(struct input_dev *dev, int effect_id,
 	hrtimer_cancel(&aw86927->timer);
 
 	if (aw86927->effect_type == FF_CONSTANT &&
-		aw86927->activate_mode ==
-			AW86927_ACTIVATE_RAM_LOOP_MODE) {
+		(aw86927->activate_mode == AW86927_ACTIVATE_RAM_LOOP_MODE ||
+		 aw86927->activate_mode == AW86927_ACTIVATE_CONT_MODE)) {
 		aw_dbg("%s: enter cont_mode\n", __func__);
 		queue_work(aw86927->work_queue, &aw86927->vibrator_work);
 	} else if (aw86927->effect_type == FF_PERIODIC &&

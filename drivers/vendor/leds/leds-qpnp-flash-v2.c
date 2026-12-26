@@ -2123,6 +2123,26 @@ static int qpnp_flash_led_parse_label_dt(struct flash_node_data *fnode,
 	return rc;
 }
 
+/*
+ * cameraserver sets the torch brightness. ueventd of the vendor image makes it
+ * the owner of these files by their path in msm-4.19, which is not used here.
+ */
+static void qpnp_flash_led_set_owner(struct led_classdev *cdev)
+{
+	const kuid_t cameraserver = KUIDT_INIT(1047);
+	const kgid_t camera = KGIDT_INIT(1006);
+
+	if (strcmp(cdev->name, "led:torch_0") &&
+	    strcmp(cdev->name, "led:torch_1") &&
+	    strcmp(cdev->name, "led:switch_0") &&
+	    strcmp(cdev->name, "led:switch_2"))
+		return;
+
+	if (sysfs_file_change_owner(&cdev->dev->kobj, "brightness",
+				    cameraserver, camera))
+		pr_warn("Unable to set the owner of %s\n", cdev->name);
+}
+
 static int qpnp_flash_led_parse_each_led_dt(struct qpnp_flash_led *led,
 			struct flash_node_data *fnode, struct device_node *node)
 {
@@ -2254,6 +2274,7 @@ static int qpnp_flash_led_parse_each_led_dt(struct qpnp_flash_led *led,
 	}
 
 	fnode->cdev.dev->of_node = node;
+	qpnp_flash_led_set_owner(&fnode->cdev);
 	fnode->strobe_pinctrl = devm_pinctrl_get(fnode->cdev.dev);
 	if (IS_ERR_OR_NULL(fnode->strobe_pinctrl)) {
 		pr_debug("No pinctrl defined for %s, err=%ld\n",
@@ -2330,6 +2351,7 @@ static int qpnp_flash_led_parse_and_register_switch(struct qpnp_flash_led *led,
 	}
 
 	snode->cdev.dev->of_node = node;
+	qpnp_flash_led_set_owner(&snode->cdev);
 
 	snode->led_en_pinctrl = devm_pinctrl_get(snode->cdev.dev);
 	if (IS_ERR_OR_NULL(snode->led_en_pinctrl)) {
@@ -3051,6 +3073,8 @@ static int qpnp_flash_led_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	spin_lock_init(&led->lock);
+	/* The LED core turns a LED off while it registers it. */
+	dev_set_drvdata(&pdev->dev, led);
 
 	rc = qpnp_flash_led_parse_common_dt(led, node);
 	if (rc < 0) {
@@ -3171,8 +3195,6 @@ static int qpnp_flash_led_probe(struct platform_device *pdev)
 		pr_err("Failed to register flash_led_prepare, rc=%d\n", rc);
 		goto sysfs_fail;
 	}
-
-	dev_set_drvdata(&pdev->dev, led);
 
 	return 0;
 

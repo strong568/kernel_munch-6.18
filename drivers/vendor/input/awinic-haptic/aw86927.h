@@ -250,6 +250,7 @@ struct aw86927 {
 	int test_val;
 	int is_custom_wave;
 #endif
+	struct led_classdev cdev;
 };
 
 struct aw86927_container {
