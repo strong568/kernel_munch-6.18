@@ -141,7 +141,7 @@ enum {
 #define IBAT_REG_STATUS_SHIFT			1
 
 #define VBAT_REG_STATUS_MASK		(1 << VBAT_REG_STATUS_SHIFT)
-#define IBAT_REG_STATUS_MASK		(1 << VBAT_REG_STATUS_SHIFT)
+#define IBAT_REG_STATUS_MASK		(1 << IBAT_REG_STATUS_SHIFT)
 
 #define bq_err(fmt, ...)								\
 do {											\
@@ -1014,7 +1014,7 @@ static int bq2597x_set_adc_scanrate(struct bq2597x *bq, bool oneshot)
 	val <<= BQ2597X_ADC_RATE_SHIFT;
 
 	ret = bq2597x_update_bits(bq, BQ2597X_REG_14,
-				BQ2597X_ADC_EN_MASK, val);
+				BQ2597X_ADC_RATE_MASK, val);
 	return ret;
 }
 
@@ -1064,8 +1064,11 @@ static int bq2597x_get_adc_data(struct bq2597x *bq, int channel,  int *result)
 		*result = t;
 
 		if (bq->chip_vendor == SC8551) {
-			*result = (int)div_u64((u64)t * sc8551_adc_lsb[channel],
-					       10000000);
+			u64 abs_t = t < 0 ? (u64)(-(s64)t) : (u64)t;
+			int scaled = (int)div_u64(abs_t * sc8551_adc_lsb[channel],
+						  10000000);
+
+			*result = t < 0 ? -scaled : scaled;
 		}
 	}
 
@@ -2496,7 +2499,6 @@ static int bq2597x_charger_probe(struct i2c_client *client)
 	return 0;
 
 err_1:
-	power_supply_unregister(bq->fc2_psy);
 	return ret;
 }
 
@@ -2558,8 +2560,6 @@ static void bq2597x_charger_remove(struct i2c_client *client)
 	struct bq2597x *bq = i2c_get_clientdata(client);
 
 	bq2597x_enable_adc(bq, false);
-
-	power_supply_unregister(bq->fc2_psy);
 
 	mutex_destroy(&bq->charging_disable_lock);
 	mutex_destroy(&bq->data_lock);

@@ -3648,7 +3648,7 @@ int smblib_set_prop_system_temp_level(struct smb_charger *chg,
 	if (chg->thermal_levels <= 0)
 		return -EINVAL;
 
-	if (val->intval > chg->thermal_levels)
+	if (val->intval >= chg->thermal_levels)
 		return -EINVAL;
 
 	chg->system_temp_level = val->intval;
@@ -4669,11 +4669,11 @@ int smblib_set_vbus_disable(struct smb_charger *chg,
 {
 	smblib_err(chg, "set vbus disable:%d\n", disable);
 	if (disable) {
-		if (chg->vbus_disable_gpio) {
+		if (gpio_is_valid(chg->vbus_disable_gpio)) {
 			gpio_set_value(chg->vbus_disable_gpio, 1);
 		}
 	} else {
-		if (chg->vbus_disable_gpio) {
+		if (gpio_is_valid(chg->vbus_disable_gpio)) {
 			gpio_set_value(chg->vbus_disable_gpio, 0);
 		}
 	}

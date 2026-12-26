@@ -116,7 +116,7 @@
 			qcom,fv-max-uv = <4480000>;
 			qcom,non-fcc-fv-max-uv = <4450000>;
 			qcom,dc-icl-ua = <1000000>;
-			qcom,auto-recharge-vbat-mv = <4380000>;
+			qcom,auto-recharge-vbat-mv = <4380>;
 			qcom,chg-term-current-ma = <(-200)>;
 			qcom,step-charging-enable;
 			qcom,sw-jeita-enable;
@@ -405,7 +405,7 @@
 	ln8000@51 {
 		compatible = "lionsemi,ln8000-master";
 		reg = <0x51>;
-		pinctrl-names = "bq2597x_master_irq";
+		pinctrl-names = "default";
 		pinctrl-0 = <&bq2597x_master_int>;
 		charger_name = "tertiary_chg";
 		interrupts-extended = <&tlmm 68 IRQ_TYPE_EDGE_FALLING>;

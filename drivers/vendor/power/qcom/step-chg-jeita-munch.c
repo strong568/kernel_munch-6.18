@@ -551,7 +551,7 @@ static int get_val(struct range_data *range, int hysteresis, int current_index,
 	 * of our current index.
 	 */
 	if (*new_index == current_index + 1) {
-		if (threshold < range[*new_index].low_threshold) {
+		if (threshold < range[*new_index].low_threshold + hysteresis) {
 			/*
 			 * Stay in the current index, threshold is not higher
 			 * by hysteresis amount
@@ -770,7 +770,7 @@ static int handle_fast_charge(struct step_chg_info *chip, int temp)
 {
 	union power_supply_propval pval = {0, };
 	static bool fast_mode_dis;
-	int rc, dc_present, is_cp_en;
+	int rc, dc_present = 0, is_cp_en = 0;
 	int pd_authen;
 
 	if (is_dc_wls_available(chip)) {
@@ -1070,7 +1070,7 @@ set_jeita_fv:
 	if (rc < 0) {
 		pr_err("Get samrt batt failed, rc = %d\n", rc);	
 	}
-	vote(chip->fv_votable, JEITA_VOTER, fv_uv ? true : false, fv_uv - pval.intval);
+	vote(chip->fv_votable, JEITA_VOTER, fv_uv ? true : false, fv_uv - (pval.intval * 1000));
 
 update_time:
 	chip->jeita_last_update_time = ktime_get();
