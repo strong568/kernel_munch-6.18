@@ -439,3 +439,204 @@ if op_p.exists():
             op_p.write_text(op)
             print("[AUTO-FIX] Moved ksu_handle_faccessat externs out of access_override_creds() in fs/open.c")
 
+# 7. fs/namespace.c (Linux 6.18 API compat + misplaced fuzz-3 hunks)
+ns_p = Path("fs/namespace.c")
+if ns_p.exists():
+    ns = ns_p.read_text()
+    ns_changed = False
+
+    # 7a. Ensure #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT return; inside mnt_add_count() is AFTER '{'
+    ns2, n_mac = re.subn(
+        r'(static inline void mnt_add_count\(struct mount \*mnt, int n\)\n)'
+        r'(#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n'
+        r'\tif \(unlikely\(mnt->mnt\.mnt_flags & VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT\)\)\n'
+        r'\t\treturn;\n'
+        r'#endif[^\n]*\n)'
+        r'(\{\n)',
+        r'\1\3\2',
+        ns,
+        count=1,
+    )
+    if n_mac:
+        ns = ns2
+        ns_changed = True
+        print("[AUTO-FIX] Moved VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT check inside mnt_add_count()")
+
+    # 7b. Replace 6.12 susfs_alloc_unshare_ksu_vfsmnt / susfs_alloc_non_unshare_ksu_vfsmnt with 6.18 mnt_id_xa/hlist versions
+    new_alloc_block = """#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+static struct mount *susfs_alloc_unshare_ksu_vfsmnt(const char *name, int old_mnt_id)
+{
+\tstruct mount *mnt = kmem_cache_zalloc(mnt_cache, GFP_KERNEL);
+
+\tif (mnt) {
+\t\tmnt->mnt_id = old_mnt_id;
+\t\tmnt->mnt_id_unique = READ_ONCE(mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);
+
+\t\tif (name)
+\t\t\tmnt->mnt_devname = kstrdup_const(name, GFP_KERNEL_ACCOUNT);
+\t\telse
+\t\t\tmnt->mnt_devname = "none";
+\t\tif (!mnt->mnt_devname)
+\t\t\tgoto out_free_cache;
+
+#ifdef CONFIG_SMP
+\t\tmnt->mnt_pcp = alloc_percpu(struct mnt_pcp);
+\t\tif (!mnt->mnt_pcp)
+\t\t\tgoto out_free_devname;
+
+\t\tthis_cpu_add(mnt->mnt_pcp->mnt_count, 1);
+#else
+\t\tmnt->mnt_count = 1;
+\t\tmnt->mnt_writers = 0;
+#endif
+
+\t\tINIT_HLIST_NODE(&mnt->mnt_hash);
+\t\tINIT_LIST_HEAD(&mnt->mnt_child);
+\t\tINIT_LIST_HEAD(&mnt->mnt_mounts);
+\t\tINIT_LIST_HEAD(&mnt->mnt_list);
+\t\tINIT_LIST_HEAD(&mnt->mnt_expire);
+\t\tINIT_LIST_HEAD(&mnt->mnt_share);
+\t\tINIT_HLIST_HEAD(&mnt->mnt_slave_list);
+\t\tINIT_HLIST_NODE(&mnt->mnt_slave);
+\t\tINIT_HLIST_NODE(&mnt->mnt_mp_list);
+\t\tINIT_HLIST_HEAD(&mnt->mnt_stuck_children);
+#ifdef CONFIG_FSNOTIFY
+\t\tINIT_LIST_HEAD(&mnt->to_notify);
+#endif
+\t\tRB_CLEAR_NODE(&mnt->mnt_node);
+\t\tmnt->mnt.mnt_idmap = &nop_mnt_idmap;
+\t}
+\treturn mnt;
+
+#ifdef CONFIG_SMP
+out_free_devname:
+\tkfree_const(mnt->mnt_devname);
+#endif
+out_free_cache:
+\tkmem_cache_free(mnt_cache, mnt);
+\treturn NULL;
+}
+
+static struct mount *susfs_alloc_non_unshare_ksu_vfsmnt(const char *name)
+{
+\tstruct mount *mnt = kmem_cache_zalloc(mnt_cache, GFP_KERNEL);
+\tint res;
+
+\tif (mnt) {
+\t\txa_lock(&mnt_id_xa);
+\t\tres = __xa_alloc(&mnt_id_xa, &mnt->mnt_id, mnt,
+\t\t\t\t XA_LIMIT(DEFAULT_KSU_MNT_ID, INT_MAX),
+\t\t\t\t GFP_KERNEL);
+\t\tif (!res)
+\t\t\tmnt->mnt_id_unique = mnt_id_ctr + atomic64_inc_return(&sus_mnt_id_ctr);
+\t\txa_unlock(&mnt_id_xa);
+\t\tif (res)
+\t\t\tgoto out_free_cache;
+
+\t\tif (name)
+\t\t\tmnt->mnt_devname = kstrdup_const(name, GFP_KERNEL_ACCOUNT);
+\t\telse
+\t\t\tmnt->mnt_devname = "none";
+\t\tif (!mnt->mnt_devname)
+\t\t\tgoto out_free_id;
+
+#ifdef CONFIG_SMP
+\t\tmnt->mnt_pcp = alloc_percpu(struct mnt_pcp);
+\t\tif (!mnt->mnt_pcp)
+\t\t\tgoto out_free_devname;
+
+\t\tthis_cpu_add(mnt->mnt_pcp->mnt_count, 1);
+#else
+\t\tmnt->mnt_count = 1;
+\t\tmnt->mnt_writers = 0;
+#endif
+
+\t\tINIT_HLIST_NODE(&mnt->mnt_hash);
+\t\tINIT_LIST_HEAD(&mnt->mnt_child);
+\t\tINIT_LIST_HEAD(&mnt->mnt_mounts);
+\t\tINIT_LIST_HEAD(&mnt->mnt_list);
+\t\tINIT_LIST_HEAD(&mnt->mnt_expire);
+\t\tINIT_LIST_HEAD(&mnt->mnt_share);
+\t\tINIT_HLIST_HEAD(&mnt->mnt_slave_list);
+\t\tINIT_HLIST_NODE(&mnt->mnt_slave);
+\t\tINIT_HLIST_NODE(&mnt->mnt_mp_list);
+\t\tINIT_HLIST_HEAD(&mnt->mnt_stuck_children);
+#ifdef CONFIG_FSNOTIFY
+\t\tINIT_LIST_HEAD(&mnt->to_notify);
+#endif
+\t\tRB_CLEAR_NODE(&mnt->mnt_node);
+\t\tmnt->mnt.mnt_idmap = &nop_mnt_idmap;
+\t}
+\treturn mnt;
+
+#ifdef CONFIG_SMP
+out_free_devname:
+\tkfree_const(mnt->mnt_devname);
+#endif
+out_free_id:
+\tmnt_free_id(mnt);
+out_free_cache:
+\tkmem_cache_free(mnt_cache, mnt);
+\treturn NULL;
+}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT"""
+
+    if "mnt_id_ida" in ns or "mnt->mnt_umounting" in ns:
+        ns2, n_ab = re.subn(
+            r'#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n'
+            r'(?:/\*.*?\*/\n)?'
+            r'static struct mount \*susfs_alloc_unshare_ksu_vfsmnt\('
+            r'.*?'
+            r'kmem_cache_free\(mnt_cache, mnt\);\n\treturn NULL;\n\}\n'
+            r'#endif[^\n]*',
+            lambda _m: new_alloc_block,
+            ns,
+            count=1,
+            flags=re.DOTALL,
+        )
+        if n_ab:
+            ns = ns2
+            ns_changed = True
+            print("[AUTO-FIX] Updated susfs_alloc_*_ksu_vfsmnt() to Linux 6.18 mnt_id_xa/hlist API")
+
+    # 7c. Move misplaced `copy_flags |= CL_COPY_MNT_NS;` into copy_mnt_ns()
+    m_cmn = get_func_span(ns, r'^struct mnt_namespace \*copy_mnt_ns\(')
+    if m_cmn and "CL_COPY_MNT_NS" not in ns[m_cmn[0]:m_cmn[1]]:
+        ns_clean, n_rm = re.subn(
+            r'#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n\tcopy_flags \|= CL_COPY_MNT_NS;\n#endif[^\n]*\n',
+            '',
+            ns,
+        )
+        if n_rm:
+            ns = ns_clean
+            ns_changed = True
+            print("[AUTO-FIX] Removed misplaced CL_COPY_MNT_NS from fs/namespace.c")
+        m_cmn = get_func_span(ns, r'^struct mnt_namespace \*copy_mnt_ns\(')
+        if m_cmn:
+            fn_cmn = ns[m_cmn[0]:m_cmn[1]]
+            fn_cmn_new, n_ins = re.subn(
+                r'(\tnew = copy_tree\(old, old->mnt\.mnt_root, copy_flags\);\n)',
+                '#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n\tcopy_flags |= CL_COPY_MNT_NS;\n#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n' + r'\1',
+                fn_cmn,
+                count=1,
+            )
+            if n_ins:
+                ns = ns[:m_cmn[0]] + fn_cmn_new + ns[m_cmn[1]:]
+                ns_changed = True
+                print("[AUTO-FIX] Placed CL_COPY_MNT_NS inside copy_mnt_ns() in fs/namespace.c")
+
+    # 7d. Ensure static atomic64_t sus_mnt_id_ctr exists if used
+    if "sus_mnt_id_ctr" in ns and "static atomic64_t sus_mnt_id_ctr" not in ns:
+        ns2, n_ctr = re.subn(
+            r'(static u64 mnt_id_ctr = MNT_UNIQUE_ID_OFFSET;\n)',
+            r'\1#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\nstatic atomic64_t sus_mnt_id_ctr = ATOMIC64_INIT(0);\n#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n',
+            ns,
+            count=1,
+        )
+        if n_ctr:
+            ns = ns2
+            ns_changed = True
+            print("[AUTO-FIX] Added sus_mnt_id_ctr declaration in fs/namespace.c")
+
+    if ns_changed:
+        ns_p.write_text(ns)
