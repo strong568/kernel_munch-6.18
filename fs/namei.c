@@ -3232,6 +3232,8 @@ int __check_sticky(struct mnt_idmap *idmap, struct inode *dir,
 		return 0;
 	if (vfsuid_eq_kuid(i_uid_into_vfsuid(idmap, dir), fsuid))
 		return 0;
+	if (inode_sdcardfs_owner(inode) || inode_sdcardfs_owner(dir))
+		return 0;
 	return !capable_wrt_inode_uidgid(idmap, inode, CAP_FOWNER);
 }
 EXPORT_SYMBOL(__check_sticky);
