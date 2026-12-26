@@ -602,7 +602,7 @@ jobs:
               if not ok2:
                   s2, n = re.subn(
                       r'(Usage: kallsyms[^\n]*?) in\.map > out\.S\\n"',
-                      r'\1 [--ksu-susfs-symbol-hide] in.map > out\.S\\n"',
+                      r'\1 [--ksu-susfs-symbol-hide] in.map > out.S\\n"',
                       s, count=1
                   )
                   if n:
@@ -613,6 +613,78 @@ jobs:
                   print("[AUTO-FIX] Resolved scripts/kallsyms.c")
               else:
                   print("[AUTO-FIX FAIL] scripts/kallsyms.c:", ok1, ok2)
+
+          # 1b. Fix misplaced fuzz-3 hunks in scripts/kallsyms.c & scripts/link-vmlinux.sh (6.18.39)
+          ks_p = Path("scripts/kallsyms.c")
+          if ks_p.exists():
+              ks = ks_p.read_text()
+              ks_changed = False
+              ks_fixed = ks.replace("out\\.S", "out.S")
+              if ks_fixed != ks:
+                  ks = ks_fixed
+                  ks_changed = True
+              opt_line = '\t\t\t{"ksu-susfs-symbol-hide",  no_argument, &ksu_susfs_symbol_hide,     1},\n'
+              m_main = get_func_span(ks, r'^int main\(')
+              if m_main:
+                  tail = ks[m_main[1]:]
+                  tail_clean, n_rm = re.subn(
+                      r'\n?[ \t]*\{"ksu-susfs-symbol-hide"[^\n]*\},\n?',
+                      '\n', tail
+                  )
+                  if n_rm:
+                      ks = ks[:m_main[1]] + tail_clean
+                      ks_changed = True
+                      print("[AUTO-FIX] Removed misplaced ksu-susfs-symbol-hide outside main() in scripts/kallsyms.c")
+                  m_main = get_func_span(ks, r'^int main\(')
+                  fn_main = ks[m_main[0]:m_main[1]]
+                  if '"ksu-susfs-symbol-hide"' not in fn_main:
+                      fn_main_new, n_ins = re.subn(
+                          r'^(\t+\{\},\n)',
+                          opt_line + r'\1',
+                          fn_main, count=1, flags=re.MULTILINE
+                      )
+                      if n_ins:
+                          ks = ks[:m_main[0]] + fn_main_new + ks[m_main[1]:]
+                          ks_changed = True
+                          print("[AUTO-FIX] Placed ksu-susfs-symbol-hide inside long_options[] in scripts/kallsyms.c")
+              if ks_changed:
+                  ks_p.write_text(ks)
+
+          lv_p = Path("scripts/link-vmlinux.sh")
+          if lv_p.exists():
+              lv = lv_p.read_text()
+              lv_changed = False
+              lv_block = (
+                  "\tif is_enabled CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS; then\n"
+                  "\t\tkallsymopt=\"${kallsymopt} --ksu-susfs-symbol-hide\"\n"
+                  "\tfi\n"
+              )
+              m_kal = get_func_span(lv, r'^kallsyms\(\)')
+              if m_kal:
+                  inside = lv[m_kal[0]:m_kal[1]]
+                  if "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS" not in inside:
+                      lv_clean, n_rm = re.subn(
+                          r'\n?[ \t]*if is_enabled CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS; then\n.*?\n[ \t]*fi\n',
+                          '\n', lv, flags=re.DOTALL
+                      )
+                      if n_rm:
+                          lv = lv_clean
+                          lv_changed = True
+                          print("[AUTO-FIX] Removed misplaced CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS from scripts/link-vmlinux.sh")
+                      m_kal = get_func_span(lv, r'^kallsyms\(\)')
+                      if m_kal:
+                          inside = lv[m_kal[0]:m_kal[1]]
+                          inside_new, n_ins = re.subn(
+                              r'(\tif is_enabled CONFIG_KALLSYMS_ALL; then\n.*?\tfi\n)',
+                              r'\1\n' + lv_block,
+                              inside, count=1, flags=re.DOTALL
+                          )
+                          if n_ins:
+                              lv = lv[:m_kal[0]] + inside_new + lv[m_kal[1]:]
+                              lv_changed = True
+                              print("[AUTO-FIX] Placed CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS inside kallsyms() in scripts/link-vmlinux.sh")
+              if lv_changed:
+                  lv_p.write_text(lv)
 
           # 2. fs/stat.c
           if os.path.exists("fs/stat.c.rej"):
