@@ -21,16 +21,28 @@ on:
       ksu_variant:
         description: "Engine KernelSU"
         required: true
-        default: "keep-intree"
+        default: "finasu"
         type: choice
         options:
-          - keep-intree
+          - finasu
+          - noroisu
           - sukisu-ultra
           - resukisu
           - ksu-next
           - bakasu
           - official-ksu
+          - keep-intree
           - none
+      ksu_ref:
+        description: "Nhánh/tag/commit KSU tùy chọn (để 'auto' tự chọn theo engine)"
+        required: true
+        default: "auto"
+        type: string
+      enable_multi_manager:
+        description: "Bật CONFIG_KSU_MULTI_MANAGER_SUPPORT (và các cờ *MULTI_MANAGER*)"
+        required: true
+        default: true
+        type: boolean
       enable_susfs:
         description: "Tích hợp SuSFS (tự dò nhánh 6.18 trên susfs4ksu)"
         required: true
@@ -132,10 +144,11 @@ jobs:
         run: |
           set -eo pipefail
           VARIANT="${{ inputs.ksu_variant }}"
-          echo "Selected KSU variant: $VARIANT"
+          CUSTOM_REF="${{ inputs.ksu_ref }}"
+          echo "Selected KSU variant: $VARIANT (ref: $CUSTOM_REF)"
 
           clean_existing_ksu() {
-            rm -rf KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU drivers/kernelsu
+            rm -rf KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU FinaSU drivers/kernelsu
             sed -i '/kernelsu/d' drivers/Kconfig drivers/Makefile || true
           }
 
@@ -146,9 +159,26 @@ jobs:
             none)
               clean_existing_ksu
               ;;
+            finasu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="master"
+              echo "Installing FinaSU (ref: $REF)..."
+              curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh -s "$REF" \
+                || curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh
+              ;;
+            noroisu)
+              clean_existing_ksu
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="noroisu"
+              echo "Installing NoroiSU (re-noroi/KernelSU, ref: $REF)..."
+              curl -LSs "https://raw.githubusercontent.com/re-noroi/KernelSU/noroisu/kernel/setup.sh" | sh -s "$REF"
+              ;;
             sukisu-ultra)
               clean_existing_ksu
-              if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+              if [ "$CUSTOM_REF" != "auto" ]; then
+                curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s "$CUSTOM_REF"
+              elif [ "${{ inputs.enable_susfs }}" = "true" ]; then
                 curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s susfs-main \
                   || curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s main
               else
@@ -157,11 +187,15 @@ jobs:
               ;;
             resukisu)
               clean_existing_ksu
-              curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -s main
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="main"
+              curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -s "$REF"
               ;;
             ksu-next)
               clean_existing_ksu
-              if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+              if [ "$CUSTOM_REF" != "auto" ]; then
+                curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$CUSTOM_REF"
+              elif [ "${{ inputs.enable_susfs }}" = "true" ]; then
                 curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next-susfs \
                   || curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
               else
@@ -170,13 +204,57 @@ jobs:
               ;;
             bakasu)
               clean_existing_ksu
-              curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="main"
+              curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s "$REF"
               ;;
             official-ksu)
               clean_existing_ksu
-              curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s main
+              REF="${CUSTOM_REF}"
+              [ "$REF" = "auto" ] && REF="main"
+              curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s "$REF"
               ;;
           esac
+
+      - name: Verify & Fix KernelSU Include Paths (O=out fix)
+        if: ${{ inputs.ksu_variant != 'none' }}
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          if [ ! -e "drivers/kernelsu" ]; then
+            echo "::error::drivers/kernelsu không tồn tại sau bước cài đặt KSU."
+            exit 1
+          fi
+
+          KSU_REAL=$(readlink -f drivers/kernelsu)
+          echo "Resolved KernelSU kernel dir: $KSU_REAL"
+          ls -la "$KSU_REAL"
+
+          # Kiểm tra uapi/app_profile.h (nguyên nhân lỗi biên dịch ở lần chạy trước)
+          if [ -d "$KSU_REAL/uapi" ]; then
+            echo "Found uapi/ directory:"
+            ls -la "$KSU_REAL/uapi"
+          elif [ -f "$KSU_REAL/include/uapi/app_profile.h" ]; then
+            echo "Found include/uapi/app_profile.h"
+          else
+            echo "::warning::Không thấy thư mục uapi/ trong $KSU_REAL (nếu dùng KSU cấu trúc cũ thì bình thường)."
+          fi
+
+          # Đảm bảo Kbuild luôn có -I$(srctree)/drivers/kernelsu cho build out-of-tree (O=out)
+          KBUILD_FILE=""
+          [ -f "$KSU_REAL/Kbuild" ] && KBUILD_FILE="$KSU_REAL/Kbuild"
+          [ -z "$KBUILD_FILE" ] && [ -f "$KSU_REAL/Makefile" ] && KBUILD_FILE="$KSU_REAL/Makefile"
+
+          if [ -n "$KBUILD_FILE" ]; then
+            if ! grep -q 'srctree)/drivers/kernelsu' "$KBUILD_FILE"; then
+              echo "Injecting out-of-tree include flags into $KBUILD_FILE"
+              {
+                echo ""
+                echo "# Auto-added for O=out build compatibility"
+                echo 'ccflags-y += -I$(srctree)/drivers/kernelsu -I$(srctree)/drivers/kernelsu/include'
+              } >> "$KBUILD_FILE"
+            fi
+          fi
 
       - name: Integrate SuSFS
         if: ${{ inputs.enable_susfs }}
@@ -228,7 +306,7 @@ jobs:
           patch -p1 --fuzz=3 --forward < "$KERNEL_PATCH" || PATCH_FAILED=1
 
           KSU_DIR=""
-          for d in KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU drivers/kernelsu; do
+          for d in FinaSU KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU drivers/kernelsu; do
             if [ -d "$d" ] || [ -L "$d" ]; then
               KSU_DIR=$(readlink -f "$d")
               break
@@ -291,12 +369,8 @@ jobs:
           done
 
           FRAGMENTS=("$BASE_CFG" "$MUNCH_FRAG")
-          if [ "${{ inputs.enable_munch_camera }}" = "true" ]; then
-            if [ -f "$CAM_FRAG" ]; then
-              FRAGMENTS+=("$CAM_FRAG")
-            else
-              echo "::warning::Không tìm thấy $CAM_FRAG, bỏ qua fragment camera."
-            fi
+          if [ "${{ inputs.enable_munch_camera }}" = "true" ] && [ -f "$CAM_FRAG" ]; then
+            FRAGMENTS+=("$CAM_FRAG")
           fi
 
           echo "Merging config fragments: ${FRAGMENTS[*]}"
@@ -329,9 +403,19 @@ jobs:
           fi
 
           if [ "${{ inputs.ksu_variant }}" != "none" ]; then
-            ./scripts/config --file out/.config \
-              --enable KSU \
-              --enable KSU_MULTI_MANAGER_SUPPORT
+            ./scripts/config --file out/.config --enable KSU
+
+            if [ "${{ inputs.enable_multi_manager }}" = "true" ]; then
+              ./scripts/config --file out/.config --enable KSU_MULTI_MANAGER_SUPPORT
+              KSU_REAL=$(readlink -f drivers/kernelsu)
+              if [ -f "$KSU_REAL/Kconfig" ]; then
+                MM_SYMS=$(grep -Eo '^config[[:space:]]+[A-Z0-9_]*MULTI_MANAGER[A-Z0-9_]*' "$KSU_REAL/Kconfig" | awk '{print $2}' || true)
+                for sym in $MM_SYMS; do
+                  echo "Enabling multi-manager symbol from Kconfig: $sym"
+                  ./scripts/config --file out/.config --enable "$sym"
+                done
+              fi
+            fi
           else
             ./scripts/config --file out/.config --disable KSU
           fi
@@ -359,8 +443,8 @@ jobs:
           fi
 
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
-          echo "=== Active KSU / SuSFS / NoMount / Munch configs ==="
-          grep -E "^CONFIG_(KSU|SUSFS|FS_NOMOUNT|LTO|WERROR|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL|QCOM_SDE_DISPLAY)" out/.config || true
+          echo "=== Active KSU / Multi-Manager / SuSFS / NoMount configs ==="
+          grep -E "^CONFIG_(KSU|.*MULTI_MANAGER|SUSFS|FS_NOMOUNT|LTO|WERROR|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL)" out/.config || true
 
       - name: Compile Kernel (Image, DTB, DTBO)
         id: compile
@@ -379,33 +463,34 @@ jobs:
 
           ls -lh out/arch/arm64/boot/Image
 
-          # Tìm hoặc chọn DTB của munch / sm8250
-          if [ -f out/arch/arm64/boot/dtb ]; then
-            cp out/arch/arm64/boot/dtb "$GITHUB_WORKSPACE/dtb"
+          # Ưu tiên đúng sm8250-xiaomi-munch-base.dtb (tránh nhầm bản đã gộp sẵn overlay)
+          if [ -f out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dtb ]; then
+            DTB_FILE="out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dtb"
+          elif [ -f out/arch/arm64/boot/dtb ]; then
+            DTB_FILE="out/arch/arm64/boot/dtb"
           else
-            DTB_FILE=$(find out/arch/arm64/boot/dts -type f -iname "*munch*.dtb" | head -n 1 || true)
-            if [ -z "$DTB_FILE" ]; then
-              DTB_FILE=$(find out/arch/arm64/boot/dts -type f -iname "*sm8250*.dtb" | head -n 1 || true)
-            fi
-            if [ -z "$DTB_FILE" ]; then
-              echo "::error::Không tìm thấy tệp .dtb của munch/sm8250 trong out/arch/arm64/boot/dts"
-              find out/arch/arm64/boot/dts -name "*.dtb"
-              exit 1
-            fi
-            echo "Selected DTB: $DTB_FILE"
-            cp "$DTB_FILE" "$GITHUB_WORKSPACE/dtb"
+            DTB_FILE=$(find out/arch/arm64/boot/dts -type f -iname "*munch*base*.dtb" | head -n 1 || true)
+            [ -z "$DTB_FILE" ] && DTB_FILE=$(find out/arch/arm64/boot/dts -type f -iname "*munch*.dtb" | head -n 1 || true)
           fi
 
-          # Tìm hoặc đóng gói dtbo.img
+          if [ -z "$DTB_FILE" ]; then
+            echo "::error::Không tìm thấy tệp .dtb của munch trong out/arch/arm64/boot/dts"
+            exit 1
+          fi
+          echo "Selected DTB: $DTB_FILE"
+          cp "$DTB_FILE" "$GITHUB_WORKSPACE/dtb"
+
+          # Ưu tiên đúng sm8250-xiaomi-munch-overlay.dtbo để đóng dtbo.img
           if [ -f out/arch/arm64/boot/dtbo.img ]; then
             cp out/arch/arm64/boot/dtbo.img "$GITHUB_WORKSPACE/dtbo.img"
           else
-            mapfile -t DTBO_ARRAY < <(find out/arch/arm64/boot/dts -type f -iname "*munch*.dtbo" | sort)
-            if [ "${#DTBO_ARRAY[@]}" -eq 0 ]; then
-              mapfile -t DTBO_ARRAY < <(find out/arch/arm64/boot/dts -type f -name "*.dtbo" | sort)
+            if [ -f out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtbo ]; then
+              DTBO_ARRAY=("out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtbo")
+            else
+              mapfile -t DTBO_ARRAY < <(find out/arch/arm64/boot/dts -type f -iname "*munch*.dtbo" | sort)
             fi
             if [ "${#DTBO_ARRAY[@]}" -eq 0 ]; then
-              echo "::error::Không tìm thấy tệp .dtbo để tạo dtbo.img"
+              echo "::error::Không tìm thấy tệp .dtbo của munch để tạo dtbo.img"
               exit 1
             fi
             echo "Packing dtbo.img from:"
@@ -524,7 +609,7 @@ jobs:
           **Kernel:** \`${{ steps.compile.outputs.kver }}\`
           **Branch:** \`${{ inputs.kernel_branch }}\`
           **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`
-          **KSU Engine:** \`${{ inputs.ksu_variant }}\`
+          **KSU Engine:** \`${{ inputs.ksu_variant }}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)
           **SuSFS:** \`${{ inputs.enable_susfs }}\` (\`${{ steps.susfs.outputs.susfs_ver || 'N/A' }}\` / branch \`${{ steps.susfs.outputs.susfs_branch || 'N/A' }}\`)
           **NoMount:** \`${{ inputs.enable_nomount }}\`
           **LTO:** \`${{ inputs.lto_mode }}\`
