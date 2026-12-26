@@ -11,6 +11,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 
+#include "../../esoc/esoc_client.h"
 #include "../../sdx55-pcie.h"
 #include "../mhi.h"
 #include "mhi_qcom.h"
@@ -55,6 +56,8 @@ static void sdx55_mhi_status(struct mhi_controller *controller, void *data,
 			     enum MHI_CB reason)
 {
 	dev_dbg(controller->dev, "MHI status %u\n", reason);
+	if (reason == MHI_CB_BOOTUP_TIMEOUT)
+		sdx55_esoc_link_failed();
 }
 
 static int sdx55_mhi_keep_link_active(struct mhi_controller *controller, void *data)
