@@ -8,6 +8,14 @@ on:
         required: true
         default: "android17-6.18-munch-susfs"
         type: string
+      build_mode:
+        description: "Chế độ build (all-3 = song song noroot + ksu-susfs + ksu-nosusfs; single = chỉ build 1 bản theo ksu_variant & enable_susfs)"
+        required: true
+        default: "all-3"
+        type: choice
+        options:
+          - all-3
+          - single
       base_defconfig:
         description: "Defconfig nền (mặc định gki_defconfig)"
         required: true
@@ -19,7 +27,7 @@ on:
         default: true
         type: boolean
       ksu_variant:
-        description: "Engine KernelSU"
+        description: "Engine KernelSU (dùng cho ksu-susfs & ksu-nosusfs trong chế độ all-3, hoặc cho chế độ single)"
         required: true
         default: "keep-intree"
         type: choice
@@ -42,12 +50,12 @@ on:
         default: "auto"
         type: string
       enable_multi_manager:
-        description: "Bật CONFIG_KSU_MULTI_MANAGER_SUPPORT (và các cờ *MULTI_MANAGER*)"
+        description: "Bật CONFIG_KSU_MULTI_MANAGER_SUPPORT (và các cờ *MULTI_MANAGER*/*DYNAMIC_MANAGER*)"
         required: true
         default: true
         type: boolean
       enable_susfs:
-        description: "Tích hợp SuSFS (tự dò nhánh 6.18 trên susfs4ksu)"
+        description: "Tích hợp SuSFS (chỉ dùng cho chế độ single; chế độ all-3 luôn build cả ksu-susfs lẫn ksu-nosusfs)"
         required: true
         default: true
         type: boolean
@@ -97,19 +105,71 @@ permissions:
 env:
   ARCH: arm64
   SUBARCH: arm64
+  LOCALVERSION: ""
   KBUILD_BUILD_USER: strong568
   KBUILD_BUILD_HOST: github-actions
 
 jobs:
-  build:
-    name: Build ACK 6.18 (munch)
+  prepare_matrix:
+    name: Prepare Build Matrix
     runs-on: ubuntu-24.04
     outputs:
-      kver: ${{ steps.compile.outputs.kver }}
-      zip_name: ${{ steps.pkg.outputs.zip_name }}
-      tag_name: ${{ steps.pkg.outputs.tag_name }}
-      susfs_ver: ${{ steps.susfs.outputs.susfs_ver }}
-      susfs_branch: ${{ steps.susfs.outputs.susfs_branch }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      date_str: ${{ steps.plan.outputs.date_str }}
+      tag_name: ${{ steps.plan.outputs.tag_name }}
+      effective_ksu: ${{ steps.plan.outputs.effective_ksu }}
+    steps:
+      - name: Generate Build Matrix & Release Tag
+        id: plan
+        run: |
+          set -eo pipefail
+          DATE_STR=$(date -u +"%Y%m%d-%H%M")
+          MODE="${{ inputs.build_mode }}"
+          KSU_IN="${{ inputs.ksu_variant }}"
+          SUSFS_IN="${{ inputs.enable_susfs }}"
+
+          if [ "$MODE" = "all-3" ]; then
+            EFF_KSU="$KSU_IN"
+            if [ "$EFF_KSU" = "none" ]; then
+              echo "::notice::build_mode=all-3 nhưng ksu_variant=none -> tự chuyển KSU engine cho bản ksu-susfs & ksu-nosusfs sang keep-intree."
+              EFF_KSU="keep-intree"
+            fi
+            MATRIX_JSON=$(jq -cn --arg ksu "$EFF_KSU" '[
+              {"edition":"noroot","ksu_variant":"none","enable_susfs":false},
+              {"edition":"ksu-susfs","ksu_variant":$ksu,"enable_susfs":true},
+              {"edition":"ksu-nosusfs","ksu_variant":$ksu,"enable_susfs":false}
+            ]')
+          else
+            EFF_KSU="$KSU_IN"
+            if [ "$KSU_IN" = "none" ]; then
+              ED="noroot"
+              SUSFS_BOOL="false"
+            elif [ "$SUSFS_IN" = "true" ]; then
+              ED="ksu-susfs"
+              SUSFS_BOOL="true"
+            else
+              ED="ksu-nosusfs"
+              SUSFS_BOOL="false"
+            fi
+            MATRIX_JSON=$(jq -cn --arg ed "$ED" --arg ksu "$KSU_IN" --argjson susfs "$SUSFS_BOOL" '[
+              {"edition":$ed,"ksu_variant":$ksu,"enable_susfs":$susfs}
+            ]')
+          fi
+
+          echo "date_str=$DATE_STR" >> "$GITHUB_OUTPUT"
+          echo "tag_name=munch-6.18-${DATE_STR}" >> "$GITHUB_OUTPUT"
+          echo "effective_ksu=$EFF_KSU" >> "$GITHUB_OUTPUT"
+          echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
+          echo "Planned build matrix: $MATRIX_JSON"
+
+  build:
+    name: Build ACK 6.18 (${{ matrix.edition }} / ${{ matrix.ksu_variant }})
+    needs: [prepare_matrix]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare_matrix.outputs.matrix) }}
 
     steps:
       - name: Free Runner Disk Space
@@ -154,13 +214,14 @@ jobs:
           "$GITHUB_WORKSPACE/toolchain/bin/clang" --version
           "$GITHUB_WORKSPACE/toolchain/bin/ld.lld" --version
 
-      - name: Setup KernelSU Engine (${{ inputs.ksu_variant }})
+      - name: Setup KernelSU Engine (${{ matrix.edition }} / ${{ matrix.ksu_variant }})
         working-directory: kernel
         run: |
           set -eo pipefail
-          VARIANT="${{ inputs.ksu_variant }}"
+          VARIANT="${{ matrix.ksu_variant }}"
+          ENABLE_SUSFS="${{ matrix.enable_susfs }}"
           CUSTOM_REF="${{ inputs.ksu_ref }}"
-          echo "Selected KSU variant: $VARIANT (ref: $CUSTOM_REF)"
+          echo "Selected edition=${{ matrix.edition }} | KSU variant=$VARIANT (ref: $CUSTOM_REF) | enable_susfs=$ENABLE_SUSFS"
 
           clean_existing_ksu() {
             rm -rf KernelSU KernelSU-Next SukiSU-Ultra ReSukiSU BakaSU FinaSU drivers/kernelsu
@@ -169,7 +230,46 @@ jobs:
 
           case "$VARIANT" in
             keep-intree)
-              echo "Keeping existing in-tree KernelSU."
+              if [ "$ENABLE_SUSFS" != "true" ] && grep -Eq '^config[[:space:]]+KSU_SUSFS\b' drivers/kernelsu/Kconfig 2>/dev/null; then
+                echo "In-tree drivers/kernelsu has SuSFS baked in, restoring clean non-SuSFS KSU v3 (preserving multi-manager hashes) for ksu-nosusfs..."
+                mkdir -p "$GITHUB_WORKSPACE/mm_bak"
+                cp drivers/kernelsu/manager/apk_sign.c "$GITHUB_WORKSPACE/mm_bak/apk_sign.c"
+                cp drivers/kernelsu/manager/throne_tracker.c "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c"
+                if git fetch --depth=1 origin android17-6.18 2>/dev/null; then
+                  rm -rf drivers/kernelsu
+                  git checkout FETCH_HEAD -- drivers/kernelsu
+                else
+                  clean_existing_ksu
+                  curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s main
+                fi
+                KSU_TARGET=$(readlink -f drivers/kernelsu)
+                cp "$GITHUB_WORKSPACE/mm_bak/apk_sign.c" "$KSU_TARGET/manager/apk_sign.c"
+                cp "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c" "$KSU_TARGET/manager/throne_tracker.c"
+                if ! grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_TARGET/Kconfig"; then
+                  python3 - "$KSU_TARGET/Kconfig" << 'PYEOF'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          block = (
+              "\nconfig KSU_MULTI_MANAGER_SUPPORT\n"
+              "\tbool \"Multi KernelSU manager support\"\n"
+              "\tdepends on KSU && !KSU_DISABLE_MANAGER\n"
+              "\tdefault y\n"
+              "\thelp\n"
+              "\t  Allow multiple trusted KernelSU Manager APK signatures.\n"
+          )
+          idx = s.rfind("endmenu")
+          if idx >= 0:
+              s = s[:idx] + block + "\n" + s[idx:]
+          else:
+              s = s + block
+          p.write_text(s, encoding="utf-8")
+          PYEOF
+                fi
+              else
+                echo "Keeping existing in-tree KernelSU."
+              fi
               ;;
             none)
               clean_existing_ksu
@@ -214,7 +314,7 @@ jobs:
               clean_existing_ksu
               if [ "$CUSTOM_REF" != "auto" ]; then
                 curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s "$CUSTOM_REF"
-              elif [ "${{ inputs.enable_susfs }}" = "true" ]; then
+              elif [ "$ENABLE_SUSFS" = "true" ]; then
                 curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s susfs-main \
                   || curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s main
               else
@@ -231,7 +331,7 @@ jobs:
               clean_existing_ksu
               if [ "$CUSTOM_REF" != "auto" ]; then
                 curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$CUSTOM_REF"
-              elif [ "${{ inputs.enable_susfs }}" = "true" ]; then
+              elif [ "$ENABLE_SUSFS" = "true" ]; then
                 curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next-susfs \
                   || curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
               else
@@ -253,7 +353,7 @@ jobs:
           esac
 
       - name: Verify & Fix KernelSU Kbuild & Include Paths (Linux 6.18 O=out fix)
-        if: ${{ inputs.ksu_variant != 'none' }}
+        if: ${{ matrix.ksu_variant != 'none' }}
         working-directory: kernel
         run: |
           set -eo pipefail
@@ -334,7 +434,7 @@ jobs:
           fi
 
       - name: Integrate SuSFS
-        if: ${{ inputs.enable_susfs && inputs.ksu_variant != 'none' }}
+        if: ${{ matrix.enable_susfs && matrix.ksu_variant != 'none' }}
         id: susfs
         working-directory: kernel
         run: |
@@ -676,7 +776,7 @@ jobs:
           path: susfs_rejects/
 
       - name: Port Driver-Side SuSFS & Verify KSU ABI Compatibility
-        if: ${{ inputs.enable_susfs && inputs.ksu_variant != 'none' }}
+        if: ${{ matrix.enable_susfs && matrix.ksu_variant != 'none' }}
         working-directory: kernel
         run: |
           set -eo pipefail
@@ -765,11 +865,12 @@ jobs:
 
           echo "Merging config fragments: ${FRAGMENTS[*]}"
           bash ./scripts/kconfig/merge_config.sh -m -O out "${FRAGMENTS[@]}"
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" olddefconfig
 
-          # Tắt WERROR để tránh gãy build khi áp patch KSU/SuSFS, giữ IKCONFIG
+          # Tắt WERROR & LOCALVERSION_AUTO (bỏ hậu tố -g<hash>-dirty), giữ IKCONFIG
           ./scripts/config --file out/.config \
             --disable WERROR \
+            --disable LOCALVERSION_AUTO \
             --enable IKCONFIG \
             --enable IKCONFIG_PROC
 
@@ -792,7 +893,7 @@ jobs:
               --disable LTO_CLANG_FULL
           fi
 
-          if [ "${{ inputs.ksu_variant }}" != "none" ]; then
+          if [ "${{ matrix.ksu_variant }}" != "none" ]; then
             ./scripts/config --file out/.config --enable KSU
 
             if [ "${{ inputs.enable_multi_manager }}" = "true" ]; then
@@ -810,7 +911,7 @@ jobs:
             ./scripts/config --file out/.config --disable KSU
           fi
 
-          if [ "${{ inputs.enable_susfs }}" = "true" ] && [ "${{ inputs.ksu_variant }}" != "none" ]; then
+          if [ "${{ matrix.enable_susfs }}" = "true" ] && [ "${{ matrix.ksu_variant }}" != "none" ]; then
             ./scripts/config --file out/.config \
               --enable KSU_SUSFS \
               --enable KSU_SUSFS_SUS_PATH \
@@ -835,15 +936,23 @@ jobs:
             fi
           else
             ./scripts/config --file out/.config --disable KSU_SUSFS
+            if [ -e drivers/kernelsu ]; then
+              KSU_REAL=$(readlink -f drivers/kernelsu)
+              if [ -f "$KSU_REAL/Kconfig" ] && grep -Eq '^config[[:space:]]+KSU_HOOK_TRACEPOINT\b' "$KSU_REAL/Kconfig"; then
+                ./scripts/config --file out/.config \
+                  --disable KSU_HOOK_SUSFS_INLINE \
+                  --enable KSU_HOOK_TRACEPOINT
+              fi
+            fi
           fi
 
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             ./scripts/config --file out/.config --enable FS_NOMOUNT
           fi
 
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" olddefconfig
           echo "=== Active KSU / Multi-Manager / SuSFS / NoMount configs ==="
-          grep -E "^CONFIG_(KSU|.*MULTI_MANAGER|SUSFS|FS_NOMOUNT|LTO|WERROR|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL)" out/.config || true
+          grep -E "^CONFIG_(KSU|.*MULTI_MANAGER|SUSFS|FS_NOMOUNT|LTO|WERROR|LOCALVERSION|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL)" out/.config || true
 
       - name: Compile Kernel (Image, DTB, DTBO)
         id: compile
@@ -854,6 +963,7 @@ jobs:
             ARCH=arm64 \
             LLVM=1 \
             LLVM_IAS=1 \
+            LOCALVERSION="" \
             Image qcom/sm8250-xiaomi-munch.dtb 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
             echo "========== SUMMARY OF BUILD ERRORS =========="
             grep -n -B 8 -A 2 -E ": (fatal )?error:|\*\*\*|Error 1|Stop\.|No rule to make target|not found" "$GITHUB_WORKSPACE/build.log" | tail -n 80 || true
@@ -914,17 +1024,27 @@ jobs:
           cd "$GITHUB_WORKSPACE/AnyKernel3"
           rm -rf .git README.md anykernel.sh modules patch ramdisk
 
+          EDITION="${{ matrix.edition }}"
           KVER="${{ steps.compile.outputs.kver }}"
-          KSU_TAG="${{ inputs.ksu_variant }}"
+          KSU_TAG="${{ matrix.ksu_variant }}"
           SUSFS_VER="${{ steps.susfs.outputs.susfs_ver }}"
-          DATE_STR=$(date -u +"%Y%m%d-%H%M")
+          SUSFS_BRANCH="${{ steps.susfs.outputs.susfs_branch }}"
+          DATE_STR="${{ needs.prepare_matrix.outputs.date_str }}"
 
-          if [ "${{ inputs.enable_susfs }}" = "true" ] && grep -q '^CONFIG_KSU_SUSFS=y$' "$GITHUB_WORKSPACE/kernel/out/.config"; then
+          SUSFS_ACTIVE="false"
+          if [ "${{ matrix.enable_susfs }}" = "true" ] && grep -q '^CONFIG_KSU_SUSFS=y$' "$GITHUB_WORKSPACE/kernel/out/.config"; then
+            SUSFS_ACTIVE="true"
+          fi
+
+          if [ "$EDITION" = "noroot" ] || [ "$KSU_TAG" = "none" ]; then
+            LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | NoRoot"
+            ZIP_NAME="POCOF4-${KVER}-noroot-${DATE_STR}.zip"
+          elif [ "$SUSFS_ACTIVE" = "true" ]; then
             LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | ${KSU_TAG} + SuSFS-${SUSFS_VER}"
             ZIP_NAME="POCOF4-${KVER}-${KSU_TAG}-SuSFS-${SUSFS_VER}-${DATE_STR}.zip"
           else
-            LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | ${KSU_TAG}"
-            ZIP_NAME="POCOF4-${KVER}-${KSU_TAG}-${DATE_STR}.zip"
+            LABEL="ACK 6.18 for POCO F4 (munch) ${KVER} | ${KSU_TAG} (NoSuSFS)"
+            ZIP_NAME="POCOF4-${KVER}-${KSU_TAG}-NoSuSFS-${DATE_STR}.zip"
           fi
 
           cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" ./Image
@@ -983,20 +1103,32 @@ jobs:
           EOF
 
           zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" . -x "*.git*"
-          sha256sum "$GITHUB_WORKSPACE/$ZIP_NAME" > "$GITHUB_WORKSPACE/${ZIP_NAME}.sha256"
+          (cd "$GITHUB_WORKSPACE" && sha256sum "$ZIP_NAME" > "${ZIP_NAME}.sha256")
+          cp "$GITHUB_WORKSPACE/kernel/out/.config" "$GITHUB_WORKSPACE/config-${EDITION}.txt"
+
+          cat << EOF > "$GITHUB_WORKSPACE/meta-${EDITION}.env"
+          EDITION=${EDITION}
+          KVER=${KVER}
+          KSU_VARIANT=${KSU_TAG}
+          SUSFS_ACTIVE=${SUSFS_ACTIVE}
+          SUSFS_VER=${SUSFS_VER:-N/A}
+          SUSFS_BRANCH=${SUSFS_BRANCH:-N/A}
+          ZIP_NAME=${ZIP_NAME}
+          EOF
 
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
-          echo "tag_name=munch-6.18-${DATE_STR}" >> "$GITHUB_OUTPUT"
           ls -lh "$GITHUB_WORKSPACE/$ZIP_NAME"
 
-      - name: Upload Build Artifact
+      - name: Upload Build Artifact (${{ matrix.edition }})
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.pkg.outputs.zip_name }}
+          name: kernel-${{ matrix.edition }}
+          retention-days: 7
           path: |
             ${{ steps.pkg.outputs.zip_name }}
             ${{ steps.pkg.outputs.zip_name }}.sha256
-            kernel/out/.config
+            config-${{ matrix.edition }}.txt
+            meta-${{ matrix.edition }}.env
 
   fetch_managers:
     name: Fetch Latest KSU Manager APKs (Parallel)
@@ -1349,17 +1481,18 @@ jobs:
           retention-days: 7
 
   publish_release:
-    name: Publish Combined GitHub Release (Kernel + KSU Managers)
-    needs: [build, fetch_managers]
+    name: Publish Combined GitHub Release (All Kernels + KSU Managers)
+    needs: [prepare_matrix, build, fetch_managers]
     if: ${{ !cancelled() && inputs.publish_release && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Download Kernel Build Artifact
+      - name: Download All Kernel Build Artifacts
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build.outputs.zip_name }}
-          path: release_files/kernel
+          pattern: kernel-*
+          merge-multiple: true
+          path: release_files/kernels
 
       - name: Download KSU Manager APKs Artifact
         if: ${{ inputs.fetch_ksu_managers && needs.fetch_managers.result == 'success' && needs.fetch_managers.outputs.manager_count != '0' }}
@@ -1376,13 +1509,43 @@ jobs:
           set -eo pipefail
           shopt -s nullglob
 
-          TAG="${{ needs.build.outputs.tag_name }}"
-          ZIP="${{ needs.build.outputs.zip_name }}"
+          TAG="${{ needs.prepare_matrix.outputs.tag_name }}"
+          EFF_KSU="${{ needs.prepare_matrix.outputs.effective_ksu }}"
+          BUILD_MODE="${{ inputs.build_mode }}"
 
-          ASSETS=(
-            "release_files/kernel/${ZIP}"
-            "release_files/kernel/${ZIP}.sha256"
-          )
+          ASSETS=()
+          EDITION_ROWS=""
+          MAIN_KVER=""
+          KERNEL_COUNT=0
+
+          for ed in noroot ksu-nosusfs ksu-susfs; do
+            META="release_files/kernels/meta-${ed}.env"
+            [ -f "$META" ] || continue
+            # shellcheck disable=SC1090
+            source "$META"
+            [ -z "$MAIN_KVER" ] && MAIN_KVER="$KVER"
+
+            ZIP_PATH="release_files/kernels/${ZIP_NAME}"
+            SHA_PATH="release_files/kernels/${ZIP_NAME}.sha256"
+            if [ -f "$ZIP_PATH" ]; then
+              ASSETS+=("$ZIP_PATH")
+              KERNEL_COUNT=$((KERNEL_COUNT + 1))
+            fi
+            [ -f "$SHA_PATH" ] && ASSETS+=("$SHA_PATH")
+
+            if [ "$SUSFS_ACTIVE" = "true" ]; then
+              SUSFS_CELL="\`${SUSFS_VER}\` (${SUSFS_BRANCH})"
+            else
+              SUSFS_CELL="Off"
+            fi
+            EDITION_ROWS+="| \`${EDITION}\` | \`${KSU_VARIANT}\` | ${SUSFS_CELL} | \`${ZIP_NAME}\` |"$'\n'
+          done
+
+          if [ "$KERNEL_COUNT" -eq 0 ]; then
+            echo "::error::Không tìm thấy file zip kernel nào trong release_files/kernels/"
+            ls -la release_files/kernels/ || true
+            exit 1
+          fi
 
           APK_LIST=""
           APK_COUNT=0
@@ -1393,18 +1556,20 @@ jobs:
           done
 
           NOTES_FILE="$GITHUB_WORKSPACE/release_notes.md"
-          cat <<EOF > "$NOTES_FILE"
-          ### POCO F4 (munch) Kernel 6.18 + SuSFS & Multi KSU Managers
-          **Kernel:** \`${{ needs.build.outputs.kver }}\`
-          **Branch:** \`${{ inputs.kernel_branch }}\`
-          **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`
-          **KSU Engine:** \`${{ inputs.ksu_variant }}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)
-          **SuSFS:** \`${{ inputs.enable_susfs }}\` (\`${{ needs.build.outputs.susfs_ver || 'N/A' }}\` / branch \`${{ needs.build.outputs.susfs_branch || 'N/A' }}\`)
-          **NoMount:** \`${{ inputs.enable_nomount }}\`
-          **LTO:** \`${{ inputs.lto_mode }}\`
-
-          > Sao lưu 3 phân vùng \`boot\`, \`vendor_boot\`, \`dtbo\` trước khi flash.
-          EOF
+          {
+            echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
+            echo "- **Branch:** \`${{ inputs.kernel_branch }}\`"
+            echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
+            echo "- **KSU Engine:** \`${EFF_KSU}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)"
+            echo "- **NoMount:** \`${{ inputs.enable_nomount }}\` | **LTO:** \`${{ inputs.lto_mode }}\`"
+            echo ""
+            echo "### Các bản Kernel trong Release (${KERNEL_COUNT} bản)"
+            echo "| Phiên bản | KSU Engine | SuSFS | File Zip |"
+            echo "| :--- | :--- | :--- | :--- |"
+            printf "%s" "$EDITION_ROWS"
+            echo ""
+            echo "> Sao lưu 3 phân vùng \`boot\`, \`vendor_boot\`, \`dtbo\` trước khi flash."
+          } > "$NOTES_FILE"
 
           if [ "$APK_COUNT" -gt 0 ]; then
             {
@@ -1414,10 +1579,16 @@ jobs:
             } >> "$NOTES_FILE"
           fi
 
-          echo "Publishing release $TAG with ${#ASSETS[@]} assets..."
+          if [ "$BUILD_MODE" = "all-3" ]; then
+            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — NoRoot + ${EFF_KSU} (SuSFS & NoSuSFS)"
+          else
+            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} (${EFF_KSU})"
+          fi
+
+          echo "Publishing release $TAG with ${#ASSETS[@]} assets (${KERNEL_COUNT} kernels + ${APK_COUNT} APKs)..."
           gh release create "$TAG" \
             -R "$GITHUB_REPOSITORY" \
             --target "${{ inputs.kernel_branch }}" \
             "${ASSETS[@]}" \
-            --title "POCO F4 (munch) ${{ needs.build.outputs.kver }} (${{ inputs.ksu_variant }})" \
+            --title "$REL_TITLE" \
             --notes-file "$NOTES_FILE"
