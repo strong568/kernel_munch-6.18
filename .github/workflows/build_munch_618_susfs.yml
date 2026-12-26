@@ -693,6 +693,72 @@ jobs:
           name: susfs-rejects
           path: susfs_rejects/
 
+      - name: Verify & Fix KSU <-> SuSFS ABI Compatibility
+        if: ${{ inputs.enable_susfs && inputs.ksu_variant != 'none' }}
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          if [ ! -e "drivers/kernelsu" ] || [ ! -f "fs/susfs.c" ]; then
+            exit 0
+          fi
+
+          KSU_REAL=$(readlink -f drivers/kernelsu)
+          python3 - "$KSU_REAL" "fs/susfs.c" << 'PYEOF'
+          import re
+          import sys
+          from pathlib import Path
+
+          ksu_dir = Path(sys.argv[1])
+          susfs_c = Path(sys.argv[2])
+          susfs_src = susfs_c.read_text(encoding="utf-8", errors="ignore")
+
+          has_fuse_dirent = bool(re.search(r"\bbool\s+susfs_is_fuse_dirent_sus_path\s*\(", susfs_src))
+          m_inode_sig = re.search(r"\bbool\s+susfs_is_inode_sus_path\s*\(([^)]*)\)", susfs_src)
+          inode_takes_idmap = bool(m_inode_sig and "mnt_idmap" in m_inode_sig.group(1))
+
+          print(f"[SUSFS-ABI] fs/susfs.c: has_fuse_dirent={has_fuse_dirent}, susfs_is_inode_sus_path_takes_idmap={inode_takes_idmap}")
+
+          path_hide = ksu_dir / "feature" / "path_hide.c"
+          if path_hide.is_file():
+              orig = path_hide.read_text(encoding="utf-8", errors="ignore")
+              new = orig
+
+              if not has_fuse_dirent and "susfs_is_fuse_dirent_sus_path" in new:
+                  new = re.sub(
+                      r"^[ \t]*extern\s+bool\s+susfs_is_fuse_dirent_sus_path\s*\([^;]*\);\r?\n",
+                      "",
+                      new,
+                      flags=re.MULTILINE,
+                  )
+                  new = re.sub(
+                      r"\breturn\s+susfs_is_fuse_dirent_sus_path\s*\([^;]*\);",
+                      "return false;",
+                      new,
+                  )
+                  print(f"[SUSFS-ABI-FIX] Removed missing susfs_is_fuse_dirent_sus_path reference in {path_hide}")
+
+              if m_inode_sig and not inode_takes_idmap and "susfs_is_inode_sus_path" in new:
+                  new = re.sub(
+                      r"extern\s+bool\s+susfs_is_inode_sus_path\s*\(\s*struct\s+mnt_idmap\s*\*\s*\w+\s*,\s*struct\s+inode\s*\*\s*\w+\s*\)\s*;",
+                      "extern bool susfs_is_inode_sus_path(struct inode *inode);",
+                      new,
+                  )
+                  new = re.sub(
+                      r"\bsusfs_is_inode_sus_path\s*\(\s*file_mnt_idmap\s*\([^)]*\)\s*,\s*([^)]+)\)",
+                      r"susfs_is_inode_sus_path(\1)",
+                      new,
+                  )
+                  print(f"[SUSFS-ABI-FIX] Aligned susfs_is_inode_sus_path to 1-arg signature in {path_hide}")
+
+              if new != orig:
+                  path_hide.write_text(new, encoding="utf-8")
+
+              if not has_fuse_dirent and "susfs_is_fuse_dirent_sus_path" in new:
+                  raise SystemExit(f"ERROR: susfs_is_fuse_dirent_sus_path still referenced in {path_hide}")
+              if m_inode_sig and not inode_takes_idmap and re.search(r"susfs_is_inode_sus_path\s*\([^,)]*,", new):
+                  raise SystemExit(f"ERROR: 2-arg susfs_is_inode_sus_path call still present in {path_hide}")
+          PYEOF
+
       - name: Integrate NoMount (Optional)
         if: ${{ inputs.enable_nomount }}
         working-directory: kernel
@@ -759,9 +825,9 @@ jobs:
               ./scripts/config --file out/.config --enable KSU_MULTI_MANAGER_SUPPORT
               KSU_REAL=$(readlink -f drivers/kernelsu)
               if [ -f "$KSU_REAL/Kconfig" ]; then
-                MM_SYMS=$(grep -Eo '^config[[:space:]]+[A-Z0-9_]*MULTI_MANAGER[A-Z0-9_]*' "$KSU_REAL/Kconfig" | awk '{print $2}' || true)
+                MM_SYMS=$(grep -Eo '^config[[:space:]]+[A-Z0-9_]*(MULTI|DYNAMIC)_MANAGER[A-Z0-9_]*' "$KSU_REAL/Kconfig" | awk '{print $2}' || true)
                 for sym in $MM_SYMS; do
-                  echo "Enabling multi-manager symbol from Kconfig: $sym"
+                  echo "Enabling multi/dynamic-manager symbol from Kconfig: $sym"
                   ./scripts/config --file out/.config --enable "$sym"
                 done
               fi
@@ -783,6 +849,16 @@ jobs:
               --enable KSU_SUSFS_OPEN_REDIRECT \
               --enable KSU_SUSFS_SUS_MAP \
               --enable KSU_SUSFS_PRIORITY_UID_FILTER
+
+            KSU_REAL=$(readlink -f drivers/kernelsu)
+            if [ -f "$KSU_REAL/Kconfig" ] && grep -Eq '^config[[:space:]]+KSU_HOOK_SUSFS_INLINE\b' "$KSU_REAL/Kconfig"; then
+              if [ ! -f "$KSU_REAL/tools/check_susfs_inline.sh" ] || bash "$KSU_REAL/tools/check_susfs_inline.sh" "$(pwd)"; then
+                echo "Enabling KSU_HOOK_SUSFS_INLINE (direct SuSFS inline hook backend)"
+                ./scripts/config --file out/.config \
+                  --disable KSU_HOOK_TRACEPOINT \
+                  --enable KSU_HOOK_SUSFS_INLINE
+              fi
+            fi
           else
             ./scripts/config --file out/.config --disable KSU_SUSFS
           fi
