@@ -1,24 +1,67 @@
-name: Build POCO F4 6.18 olzhas0986 Kernel
+name: Build POCO F4 6.18 Multi-Source Kernel (olzhas0986 / munch / custom)
 
 on:
   workflow_dispatch:
     inputs:
-      kernel_tag:
-        description: "Optional suffix for the output zip name"
+      kernel_source:
+        description: "Chọn nguồn kernel cần build"
+        required: true
+        default: "olzhas0986"
+        type: choice
+        options:
+          - olzhas0986
+          - strong568-munch
+          - strong568-main
+          - custom
+      custom_repo_url:
+        description: "Nguồn tùy chọn (khi kernel_source = custom): URL GitHub/git hoặc owner/repo (hỗ trợ cả link /tree/<branch>)"
         required: false
-        default: "olzhas0986-Fixed"
+        default: ""
+        type: string
+      custom_branch:
+        description: "Nhánh/tag/commit tùy chọn (khi kernel_source = custom; để trống nếu dùng nhánh mặc định hoặc link /tree/<branch>)"
+        required: false
+        default: ""
+        type: string
+      kernel_tag:
+        description: "Nhãn hậu tố cho file zip & Release ('auto' = tự đặt theo nguồn)"
+        required: false
+        default: "auto"
+        type: string
+      enable_munch_camera:
+        description: "Ghép thêm arch/arm64/configs/munch-camera.fragment (nếu repo có)"
+        required: false
+        default: true
+        type: boolean
+      use_gki_version:
+        description: "Định dạng version dạng 6.18.xx-android15-g<commit> (tắt = giữ LOCALVERSION gốc của repo nguồn)"
+        required: false
+        default: true
+        type: boolean
       ksu_manager_repo:
         description: "KSU Manager repo (auto, tiann/KernelSU, KernelSU-Next/KernelSU-Next, SukiSU-Ultra/SukiSU-Ultra...)"
         required: false
         default: "auto"
+        type: string
+      publish_release:
+        description: "Tự động tạo GitHub Release sau khi build xong"
+        type: boolean
+        required: false
+        default: true
       prerelease:
-        description: "Mark GitHub Release as pre-release"
+        description: "Đánh dấu GitHub Release là pre-release"
         type: boolean
         required: false
         default: false
 
 permissions:
   contents: write
+
+env:
+  ARCH: arm64
+  SUBARCH: arm64
+  KBUILD_BUILD_USER: kleaf
+  KBUILD_BUILD_HOST: build-host
 
 jobs:
   build:
@@ -29,10 +72,104 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h
 
-      - name: Checkout kernel source
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+      - name: Resolve kernel source
+        id: resolve
+        env:
+          KERNEL_SOURCE: ${{ inputs.kernel_source }}
+          CUSTOM_REPO_URL: ${{ inputs.custom_repo_url }}
+          CUSTOM_BRANCH: ${{ inputs.custom_branch }}
+          KERNEL_TAG_IN: ${{ inputs.kernel_tag }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          src = os.environ["KERNEL_SOURCE"].strip()
+          custom_url = os.environ.get("CUSTOM_REPO_URL", "").strip()
+          custom_branch = os.environ.get("CUSTOM_BRANCH", "").strip()
+          tag_in = os.environ.get("KERNEL_TAG_IN", "auto").strip()
+
+          if src == "olzhas0986":
+              repo_url = "https://github.com/olzhas0986/kernel_munch-6.18.git"
+              repo_disp = "olzhas0986/kernel_munch-6.18"
+              branch = "android17-6.18"
+              default_tag = "olzhas0986"
+          elif src == "strong568-munch":
+              repo_url = "https://github.com/strong568/kernel_munch-6.18.git"
+              repo_disp = "strong568/kernel_munch-6.18"
+              branch = "android17-6.18-munch"
+              default_tag = "munch"
+          elif src == "strong568-main":
+              repo_url = "https://github.com/strong568/kernel_munch-6.18.git"
+              repo_disp = "strong568/kernel_munch-6.18"
+              branch = "android17-6.18"
+              default_tag = "strong568"
+          elif src == "custom":
+              if not custom_url:
+                  print("::error::kernel_source=custom nhưng custom_repo_url đang trống!", file=sys.stderr)
+                  sys.exit(1)
+              url = custom_url.rstrip("/")
+              branch = custom_branch
+              m = re.match(r"^https?://github\.com/([^/]+/[^/]+)/tree/(.+)$", url)
+              if m:
+                  repo_disp = m.group(1)
+                  repo_url = f"https://github.com/{repo_disp}.git"
+                  if not branch:
+                      branch = m.group(2)
+              elif re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", url):
+                  repo_disp = url
+                  repo_url = f"https://github.com/{repo_disp}.git"
+              else:
+                  repo_url = url
+                  m2 = re.match(r"^https?://[^/]+/(.+?)(?:\.git)?$", url)
+                  repo_disp = m2.group(1) if m2 else url
+              slug_repo = repo_disp.split("/")[-1]
+              default_tag = f"{slug_repo}-{branch}" if branch else slug_repo
+          else:
+              print(f"::error::Unknown kernel_source: {src}", file=sys.stderr)
+              sys.exit(1)
+
+          kernel_tag = default_tag if (not tag_in or tag_in == "auto") else tag_in
+          safe_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", kernel_tag.replace("/", "-").replace(" ", "-")).strip("-") or "custom"
+
+          print(f"Resolved source : {repo_disp}")
+          print(f"Clone URL       : {repo_url}")
+          print(f"Branch / Ref    : {branch or '(default branch)'}")
+          print(f"Kernel Tag      : {safe_tag}")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as ef:
+              ef.write(f"SRC_REPO_URL={repo_url}\n")
+              ef.write(f"SRC_REPO_DISP={repo_disp}\n")
+              ef.write(f"SRC_BRANCH={branch}\n")
+              ef.write(f"KERNEL_TAG={kernel_tag}\n")
+              ef.write(f"SAFE_TAG={safe_tag}\n")
+          PY
+
+      - name: Clone kernel source
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eo pipefail
+          CLONE_URL="${SRC_REPO_URL}"
+          if [ "${SRC_REPO_DISP}" = "${GITHUB_REPOSITORY}" ]; then
+            CLONE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+
+          if [ -z "${SRC_BRANCH}" ]; then
+            git clone --depth=1 "${CLONE_URL}" kernel
+          elif git clone --depth=1 --branch "${SRC_BRANCH}" "${CLONE_URL}" kernel 2>/dev/null; then
+            echo "Cloned branch/tag ${SRC_BRANCH} cleanly."
+          else
+            echo "Ref '${SRC_BRANCH}' is not a direct branch/tag name; fetching ref/commit..."
+            mkdir -p kernel
+            git -C kernel init
+            git -C kernel remote add origin "${CLONE_URL}"
+            git -C kernel fetch --depth=1 origin "${SRC_BRANCH}"
+            git -C kernel checkout FETCH_HEAD
+          fi
+
+          git -C kernel log -n 3 --oneline
+          REAL_BRANCH="${SRC_BRANCH:-$(git -C kernel rev-parse --abbrev-ref HEAD)}"
+          echo "SRC_BRANCH_RESOLVED=${REAL_BRANCH}" >> "$GITHUB_ENV"
 
       - name: Install build dependencies
         run: |
@@ -57,38 +194,88 @@ jobs:
           which pahole
           pahole --version
 
-      - name: Configure kernel (gki + munch + munch-camera)
+      - name: Configure kernel (gki + munch + optional camera)
+        working-directory: kernel
         run: |
+          set -eo pipefail
+          SHORT_SHA="$(git rev-parse --short=12 HEAD)"
+          if [ "${{ inputs.use_gki_version }}" = "true" ]; then
+            KBUILD_LOCALVERSION="-android15-g${SHORT_SHA}"
+          else
+            KBUILD_LOCALVERSION=""
+          fi
+          echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
+          echo "KBUILD_LOCALVERSION=${KBUILD_LOCALVERSION}" >> "$GITHUB_ENV"
+          echo "Target LOCALVERSION='${KBUILD_LOCALVERSION}' (${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST})"
+
+          if [ -f drivers/kernelsu/Kbuild ] && grep -q 'ifeq (\$(wildcard \$(srctree)/\$(src)/Kbuild),)' drivers/kernelsu/Kbuild; then
+            echo "Applying O=out KSU_KERNEL_DIR fix to drivers/kernelsu/Kbuild..."
+            sed -i 's|ifeq (\$(wildcard \$(srctree)/\$(src)/Kbuild),)|ifeq (\$(wildcard \$(src)/Kbuild),)|g' drivers/kernelsu/Kbuild
+          fi
+
           mkdir -p out
-          make ARCH=arm64 LLVM=1 O=out gki_defconfig
-          ./scripts/kconfig/merge_config.sh -m -O out out/.config \
-            arch/arm64/configs/munch.fragment \
-            arch/arm64/configs/munch-camera.fragment
-          make ARCH=arm64 LLVM=1 O=out olddefconfig
-          make ARCH=arm64 LLVM=1 O=out -j"$(nproc)" \
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 O=out LOCALVERSION="${KBUILD_LOCALVERSION}" gki_defconfig
+
+          FRAGMENTS=(out/.config arch/arm64/configs/munch.fragment)
+          if [ "${{ inputs.enable_munch_camera }}" = "true" ] && [ -f arch/arm64/configs/munch-camera.fragment ]; then
+            FRAGMENTS+=(arch/arm64/configs/munch-camera.fragment)
+          fi
+          echo "Merging fragments: ${FRAGMENTS[*]}"
+          ./scripts/kconfig/merge_config.sh -m -O out "${FRAGMENTS[@]}"
+
+          ./scripts/config --file out/.config --disable LOCALVERSION_AUTO
+          if [ "${{ inputs.use_gki_version }}" = "true" ]; then
+            ./scripts/config --file out/.config --set-str LOCALVERSION ""
+          fi
+
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 O=out LOCALVERSION="${KBUILD_LOCALVERSION}" olddefconfig
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 O=out LOCALVERSION="${KBUILD_LOCALVERSION}" -j"$(nproc)" \
             headers_install security/selinux/
 
-      - name: Build Image, base DTB, and overlay DTBO
+      - name: Build Image, DTB, and optional DTBO
+        working-directory: kernel
         run: |
-          make ARCH=arm64 LLVM=1 O=out -j"$(nproc)" \
-            Image \
-            qcom/sm8250-xiaomi-munch-base.dtb \
-            qcom/sm8250-xiaomi-munch-overlay.dtbo
-          ls -lh \
-            out/arch/arm64/boot/Image \
-            out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dtb \
-            out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtbo
+          set -eo pipefail
+          if [ -f arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dts ] && \
+             [ -f arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtso ]; then
+            echo "DT layout: split base DTB + overlay DTBO"
+            echo "HAS_DTBO=true" >> "$GITHUB_ENV"
+            make ARCH=arm64 LLVM=1 LLVM_IAS=1 O=out LOCALVERSION="${KBUILD_LOCALVERSION}" -j"$(nproc)" \
+              Image \
+              qcom/sm8250-xiaomi-munch-base.dtb \
+              qcom/sm8250-xiaomi-munch-overlay.dtbo
+            ls -lh \
+              out/arch/arm64/boot/Image \
+              out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dtb \
+              out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtbo
+          else
+            echo "DT layout: single sm8250-xiaomi-munch.dtb (no overlay DTBO)"
+            echo "HAS_DTBO=false" >> "$GITHUB_ENV"
+            make ARCH=arm64 LLVM=1 LLVM_IAS=1 O=out LOCALVERSION="${KBUILD_LOCALVERSION}" -j"$(nproc)" \
+              Image \
+              qcom/sm8250-xiaomi-munch.dtb
+            ls -lh \
+              out/arch/arm64/boot/Image \
+              out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch.dtb
+          fi
 
       - name: Package AnyKernel3 flashable zip
-        env:
-          KERNEL_TAG: ${{ inputs.kernel_tag || 'Fixed' }}
+        working-directory: kernel
         run: |
+          set -eo pipefail
           KREL="$(cat out/include/config/kernel.release)"
-          SHORT_SHA="$(git rev-parse --short=12 HEAD)"
           DATE_STR="$(date +%y%m%d-%H%M)"
-          SAFE_TAG="$(echo "${KERNEL_TAG}" | tr ' /' '--' | tr -cd 'A-Za-z0-9._-')"
-          ZIP_NAME="POCOF4-${KREL%%-*}-KSU-${SAFE_TAG}-${DATE_STR}.zip"
-          RELEASE_TAG="v${KREL%%-*}-${SAFE_TAG}-${DATE_STR}"
+
+          if grep -q '^CONFIG_KSU=y$' out/.config; then
+            KSU_ENABLED="true"
+            KSU_LABEL="KSU"
+          else
+            KSU_ENABLED="false"
+            KSU_LABEL="NoRoot"
+          fi
+
+          ZIP_NAME="POCOF4-${KREL}-${KSU_LABEL}-${SAFE_TAG}-${DATE_STR}.zip"
+          RELEASE_TAG="v${KREL%%-*}-${SAFE_TAG}-${DATE_STR}-r${GITHUB_RUN_NUMBER}"
 
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git ak3/README.md ak3/modules ak3/patch ak3/ramdisk \
@@ -96,25 +283,20 @@ jobs:
             ak3/tools/magiskpolicy ak3/tools/snapshotupdater_static
 
           cp out/arch/arm64/boot/Image ak3/Image
-          cp out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dtb ak3/dtb
 
-          python3 - <<'PY'
-          import struct
-          with open("out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtbo", "rb") as f:
-              dtbo = f.read()
-          header = struct.pack(">8I", 0xd7b7ab1e, 64 + len(dtbo), 32, 32, 1, 32, 4096, 0)
-          entry = struct.pack(">8I", len(dtbo), 64, 0, 0, 0, 0, 0, 0)
-          with open("ak3/dtbo.img", "wb") as f:
-              f.write(header + entry + dtbo)
-          print(f"Created ak3/dtbo.img ({64 + len(dtbo)} bytes)")
-          PY
+          if [ "${HAS_DTBO}" = "true" ]; then
+            cp out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-base.dtb ak3/dtb
+            python3 -c 'import struct; d=open("out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-overlay.dtbo","rb").read(); h=struct.pack(">8I",0xd7b7ab1e,64+len(d),32,32,1,32,4096,0); e=struct.pack(">8I",len(d),64,0,0,0,0,0,0); open("ak3/dtbo.img","wb").write(h+e+d); print(f"Created ak3/dtbo.img ({64+len(d)} bytes)")'
+          else
+            cp out/arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch.dtb ak3/dtb
+          fi
 
           cat > ak3/anykernel.sh <<EOF
           ### AnyKernel3 script for ACK 6.18 on the POCO F4 (munch)
           ## AnyKernel3 by osm0sis @ xda-developers
 
           properties() { '
-          kernel.string=ACK 6.18 for POCO F4 (munch) ${KREL} (${SHORT_SHA})
+          kernel.string=ACK 6.18 for POCO F4 (munch) ${KREL} (${SAFE_TAG}/${KSU_LABEL})
           do.devicecheck=1
           do.modules=0
           do.systemless=0
@@ -155,21 +337,26 @@ jobs:
           patch_cmdline "nmi_watchdog=panic" "";
           patch_cmdline "sysctl.kernel.softlockup_panic=1" "";
           flash_boot;
+          EOF
+
+          if [ "${HAS_DTBO}" = "true" ]; then
+            cat >> ak3/anykernel.sh <<'EOF'
 
           ## dtbo
           flash_generic dtbo;
           EOF
+          fi
 
-          (cd ak3 && zip -r9 "../${ZIP_NAME}" .)
-          ls -lh "${ZIP_NAME}"
-          unzip -l "${ZIP_NAME}"
+          (cd ak3 && zip -r9 "$GITHUB_WORKSPACE/${ZIP_NAME}" .)
+          ls -lh "$GITHUB_WORKSPACE/${ZIP_NAME}"
+          unzip -l "$GITHUB_WORKSPACE/${ZIP_NAME}"
 
           {
             echo "ZIP_NAME=${ZIP_NAME}"
             echo "KREL=${KREL}"
-            echo "SHORT_SHA=${SHORT_SHA}"
+            echo "KSU_ENABLED=${KSU_ENABLED}"
+            echo "KSU_LABEL=${KSU_LABEL}"
             echo "DATE_STR=${DATE_STR}"
-            echo "KERNEL_TAG=${KERNEL_TAG}"
             echo "RELEASE_TAG=${RELEASE_TAG}"
           } >> "$GITHUB_ENV"
 
@@ -181,13 +368,19 @@ jobs:
           mkdir -p release_assets
           cp "${ZIP_NAME}" release_assets/
 
+          if [ "${KSU_ENABLED}" != "true" ]; then
+            echo "CONFIG_KSU is not enabled in this build (${KSU_LABEL}) -> skipping KernelSU Manager APK."
+            ls -lh release_assets/
+            exit 0
+          fi
+
           REPO="${KSU_MANAGER_REPO}"
           if [ -z "${REPO}" ] || [ "${REPO}" = "auto" ]; then
-            if grep -rqsE "com\.rifsxd\.ksunext|KernelSU-Next" .gitmodules KernelSU drivers/kernelsu 2>/dev/null; then
+            if grep -rqsE "com\.rifsxd\.ksunext|KernelSU-Next" kernel/.gitmodules kernel/KernelSU kernel/drivers/kernelsu 2>/dev/null; then
               REPO="KernelSU-Next/KernelSU-Next"
-            elif grep -rqsE "com\.sukisu\.ultra|SukiSU-Ultra|ShirkNeko" .gitmodules KernelSU drivers/kernelsu 2>/dev/null; then
+            elif grep -rqsE "com\.sukisu\.ultra|SukiSU-Ultra|ShirkNeko" kernel/.gitmodules kernel/KernelSU kernel/drivers/kernelsu 2>/dev/null; then
               REPO="SukiSU-Ultra/SukiSU-Ultra"
-            elif grep -rqsE "ReSukiSU" .gitmodules KernelSU drivers/kernelsu 2>/dev/null; then
+            elif grep -rqsE "ReSukiSU" kernel/.gitmodules kernel/KernelSU kernel/drivers/kernelsu 2>/dev/null; then
               REPO="ReSukiSU/ReSukiSU"
             else
               REPO="tiann/KernelSU"
@@ -279,11 +472,14 @@ jobs:
           {
             echo "## POCO F4 (munch) Kernel 6.18"
             echo ""
-            echo "- **Kernel Release:** \`${KREL}\`"
+            echo "- **Source Repo:** \`${SRC_REPO_DISP}\` (branch/ref: \`${SRC_BRANCH_RESOLVED}\`)"
+            echo "- **Kernel Release:** \`Linux version ${KREL} (${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST})\`"
             echo "- **Commit:** \`${SHORT_SHA}\`"
-            echo "- **Build Tag:** \`${KERNEL_TAG}\`"
+            echo "- **Edition / Tag:** \`${KSU_LABEL}\` / \`${SAFE_TAG}\` (DTBO: \`${HAS_DTBO}\`)"
             echo "- **Kernel Zip:** \`${ZIP_NAME}\`"
-            if [ -n "${KSU_APK_NAME:-}" ]; then
+            if [ "${KSU_ENABLED}" != "true" ]; then
+              echo "- **KernelSU Manager:** Không áp dụng (bản NoRoot)"
+            elif [ -n "${KSU_APK_NAME:-}" ]; then
               echo "- **KernelSU Manager:** \`${KSU_APK_NAME}\` ([${KSU_APK_REPO} ${KSU_APK_TAG}](${KSU_APK_URL}))"
             else
               echo "- **KernelSU Manager:** Không tải được tự động (kiểm tra log bước Fetch KSU Manager)"
@@ -299,15 +495,16 @@ jobs:
       - name: Upload kernel zip and KSU Manager artifact
         uses: actions/upload-artifact@v4
         with:
-          name: POCO-F4-6.18-Kernel-${{ env.DATE_STR }}
+          name: POCO-F4-6.18-${{ env.SAFE_TAG }}-${{ env.DATE_STR }}
           path: release_assets/*
           retention-days: 14
 
       - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: "POCO F4 6.18 (${{ env.KREL }}) - ${{ env.KERNEL_TAG }} [${{ env.DATE_STR }}]"
+          name: "POCO F4 6.18 (${{ env.KREL }}) - ${{ env.SAFE_TAG }} [${{ env.DATE_STR }}]"
           body_path: release_notes.md
           files: release_assets/*
           prerelease: ${{ inputs.prerelease }}
