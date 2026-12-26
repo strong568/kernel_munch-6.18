@@ -182,7 +182,10 @@ jobs:
           fi
 
           echo "date_str=$DATE_STR" >> "$GITHUB_OUTPUT"
-          echo "tag_name=munch-6.18-${DATE_STR}" >> "$GITHUB_OUTPUT"
+          BRANCH_TAG=$(printf "%s" "$KERNEL_BRANCH" | tr '/' '-' | tr -cd 'A-Za-z0-9._-')
+          TAG_NAME="munch-6.18-${DATE_STR}-${BRANCH_TAG}-r${{ github.run_number }}"
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG_NAME"
           echo "effective_ksu=$EFF_KSU" >> "$GITHUB_OUTPUT"
           echo "kernel_branch=$KERNEL_BRANCH" >> "$GITHUB_OUTPUT"
           echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
