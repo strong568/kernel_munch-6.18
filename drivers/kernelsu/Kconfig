@@ -26,6 +26,15 @@ config KSU_DISABLE_MANAGER
 	  Disable manager APK detection and manager-specific handling.
 	  Root will be used in place of manager-only functionality.
 
+config KSU_MULTI_MANAGER_SUPPORT
+	bool "Multi KernelSU manager support"
+	depends on KSU && !KSU_DISABLE_MANAGER
+	default y
+	help
+	  Allow multiple trusted KernelSU Manager APK signatures (official
+	  KernelSU, KSU-Next, SukiSU, ReSukiSU, FinaSU, KOWX712, MidoriSU,
+	  rsuntk, etc.) regardless of package name.
+
 config KSU_DISABLE_POLICY
 	bool "Disable KernelSU policy profiles"
 	depends on KSU

@@ -94,13 +94,44 @@ static bool read_length_prefixed_end(struct file *fp, loff_t *pos, loff_t contai
     return true;
 }
 
+#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT
+static const char *const ksu_multi_manager_hashes[] = {
+    "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6",
+    "484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588",
+    "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7",
+    "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64",
+    "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef",
+    "7e0c6d7278a3bb8e364e0fcba95afaf3666cf5ff3c245a3b63c8833bd0445cc4",
+    "f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b",
+    "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549",
+    "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba",
+    "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458",
+    "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42",
+};
+
+static bool ksu_match_manager_hash(const char *hash_str, const char *expected_sha256)
+{
+    size_t i;
+
+    if (expected_sha256 && strcmp(expected_sha256, hash_str) == 0)
+        return true;
+
+    for (i = 0; i < ARRAY_SIZE(ksu_multi_manager_hashes); i++) {
+        if (strcmp(ksu_multi_manager_hashes[i], hash_str) == 0)
+            return true;
+    }
+
+    return false;
+}
+#endif
+
 static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned expected_size,
                         const char *expected_sha256)
 {
     loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;
     u32 certificate_size;
 
-    // v2 block: signers sequence -> first signer -> signed data -> digests
+    // v2/v3 block: signers sequence -> first signer -> signed data -> digests -> certificates
     if (!read_length_prefixed_end(fp, pos, block_end, &signers_end) ||
         !read_length_prefixed_end(fp, pos, signers_end, &signer_end) ||
         !read_length_prefixed_end(fp, pos, signer_end, &signed_data_end) ||
@@ -112,9 +143,48 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
         !read_exact(fp, &certificate_size, sizeof(certificate_size), pos, certificates_end))
         return false;
 
-    if (certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
+    if (certificate_size == 0 || certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
         return false;
 
+#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT
+#define CERT_MAX_LENGTH 4096
+    if (certificate_size > CERT_MAX_LENGTH) {
+#ifdef CONFIG_KSU_DEBUG
+        pr_info("cert length overlimit: %u\n", certificate_size);
+#endif
+        return false;
+    }
+
+    char *cert = kmalloc(certificate_size, GFP_KERNEL);
+    if (!cert)
+        return false;
+
+    if (!read_exact(fp, cert, certificate_size, pos, certificates_end)) {
+        kfree(cert);
+        return false;
+    }
+
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    if (ksu_sha256(cert, certificate_size, digest)) {
+        pr_info("sha256 error\n");
+        kfree(cert);
+        return false;
+    }
+    kfree(cert);
+
+    char hash_str[SHA256_DIGEST_SIZE * 2 + 1];
+    hash_str[SHA256_DIGEST_SIZE * 2] = '\0';
+
+    bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
+    if (ksu_match_manager_hash(hash_str, expected_sha256)) {
+        pr_info("matched manager sha256: %s (cert size: 0x%x)\n", hash_str, certificate_size);
+        return true;
+    }
+#ifdef CONFIG_KSU_DEBUG
+    pr_info("sha256: %s (cert size: 0x%x) did not match any allowed manager\n", hash_str, certificate_size);
+#endif
+    return false;
+#else
 #define CERT_MAX_LENGTH 1024
     if (certificate_size != expected_size)
         return false;
@@ -140,6 +210,7 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
     bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
     pr_info("sha256: %s, expected: %s\n", hash_str, expected_sha256);
     return strcmp(expected_sha256, hash_str) == 0;
+#endif
 }
 
 static __always_inline bool check_v2_signature(char *path, unsigned expected_size, const char *expected_sha256)
@@ -153,6 +224,12 @@ static __always_inline bool check_v2_signature(char *path, unsigned expected_siz
 
     bool v2_signing_valid = false;
     int v2_signing_blocks = 0;
+#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT
+    bool v3_signing_valid = false;
+    int v3_signing_blocks = 0;
+    bool v31_signing_valid = false;
+    int v31_signing_blocks = 0;
+#endif
 
     int i;
     struct file *fp = ksu_filp_open_nonotify(path, O_RDONLY | O_NOATIME);
@@ -247,12 +324,29 @@ static __always_inline bool check_v2_signature(char *path, unsigned expected_siz
         if (id == 0x7109871au) {
             v2_signing_blocks++;
             v2_signing_valid = check_block(fp, &pos, pair_end, expected_size, expected_sha256);
+#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT
+        } else if (id == 0xf05368c0u) { // APK Signature Scheme v3
+            v3_signing_blocks++;
+            v3_signing_valid = check_block(fp, &pos, pair_end, expected_size, expected_sha256);
+        } else if (id == 0x1b93ad61u) { // APK Signature Scheme v3.1
+            v31_signing_blocks++;
+            v31_signing_valid = check_block(fp, &pos, pair_end, expected_size, expected_sha256);
+        } else if (id != 0x42726577u && // APK verity padding
+                   id != 0x6dff800du && // Source stamp v2
+                   id != 0x2b09189eu && // Source stamp v1
+                   id != 0x504b4453u) { // Dependency metadata
+#ifdef CONFIG_KSU_DEBUG
+            pr_info("Unexpected signature block id: 0x%08x\n", id);
+#endif
+            goto invalid;
+#else
         } else if (id != 0x42726577u) { // APK verity padding
             // https://cs.android.com/android/platform/superproject/+/android-latest-release:tools/apksig/src/main/java/com/android/apksig/internal/apk/ApkSigningBlockUtils.java;l=102;drc=ebe4dfd4fd6550c949a6c7c2427484bf5e96500b
 #ifdef CONFIG_KSU_DEBUG
             pr_info("Unexpected signature block id: 0x%08x\n", id);
 #endif
             goto invalid;
+#endif
         }
         pos = pair_end;
     }
@@ -263,6 +357,12 @@ static __always_inline bool check_v2_signature(char *path, unsigned expected_siz
 #endif
         v2_signing_valid = false;
     }
+#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT
+    if (v3_signing_blocks > 0 && (v3_signing_blocks != 1 || !v3_signing_valid))
+        v2_signing_valid = false;
+    if (v31_signing_blocks > 0 && (v31_signing_blocks != 1 || !v31_signing_valid))
+        v2_signing_valid = false;
+#endif
 
     goto clean;
 
