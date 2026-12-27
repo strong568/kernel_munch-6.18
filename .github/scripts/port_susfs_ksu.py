@@ -521,7 +521,7 @@ def fix_init_c(ksu_dir: Path):
     if not p.is_file():
         return
     s = p.read_text(encoding="utf-8", errors="ignore")
-    if not rej.is_file() and "ksu_syscall_hook_init" not in s:
+    if not rej.is_file() and "ksu_syscall_hook_init" not in s and "ksu_late_loaded" not in s:
         return
 
     has_avc_spoof = "ksu_avc_spoof_init" in s
@@ -549,10 +549,32 @@ def fix_init_c(ksu_dir: Path):
             1,
         )
 
-    # Replace kernelsu_init body cleanly while preserving fork hooks
+    # Remove globals dropped by SuSFS (Hunk #4 / Hunk #5)
+    s = re.sub(r"^[ \t]*bool\s+ksu_late_loaded;\r?\n", "", s, flags=re.MULTILINE)
+    s = re.sub(
+        r"^[ \t]*#ifdef\s+MODULE\r?\n[ \t]*bool\s+ksu_bundled\s*=\s*false;\r?\n[ \t]*module_param_named\(bundled,\s*ksu_bundled,\s*bool,\s*0\);\r?\n[ \t]*#endif\r?\n?",
+        "",
+        s,
+        flags=re.MULTILINE,
+    )
+
+    # Clean kernelsu_init (Hunk #5 + Hunk #6) while preserving multi-manager banner & fork hooks
     span = find_func_span(s, r"int\s+__init\s+kernelsu_init\s*\(\s*void\s*\)")
     if span:
         fn = s[span[0]:span[1]]
+        fn = re.sub(
+            r"^[ \t]*#if\s+defined\(__x86_64__\)\s*&&\s*!defined\(CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER\).*?^[ \t]*#endif\r?\n?",
+            "",
+            fn,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        fn = re.sub(
+            r"^[ \t]*#ifdef\s+MODULE\r?\n[ \t]*ksu_late_loaded\s*=[^\n]*\r?\n[ \t]*#else\r?\n[ \t]*ksu_late_loaded\s*=[^\n]*\r?\n[ \t]*#endif\r?\n?",
+            "",
+            fn,
+            flags=re.MULTILINE,
+        )
+        fn = re.sub(r"^[ \t]*ksu_late_loaded\s*=[^\n]*\r?\n", "", fn, flags=re.MULTILINE)
         idx = fn.find("ksu_syscall_hook_init();")
         if idx >= 0:
             avc_line = "    ksu_avc_spoof_init();\n\n" if has_avc_spoof else ""
@@ -578,7 +600,7 @@ def fix_init_c(ksu_dir: Path):
                 "    return 0;\n}"
             )
             fn = fn[:idx] + new_tail
-            s = s[:span[0]] + fn + s[span[1]:]
+        s = s[:span[0]] + fn + s[span[1]:]
 
     # Clean kernelsu_exit
     span_ex = find_func_span(s, r"void\s+__exit\s+kernelsu_exit\s*\(\s*void\s*\)")
