@@ -82,7 +82,11 @@ int __init kernelsu_init(void)
 {
     int ret;
 
+#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT
+    pr_info("welcome to KernelSU version " __stringify(KERNEL_SU_VERSION) ", multi-manager enabled\n");
+#else
     pr_info("welcome to KernelSU version " __stringify(KERNEL_SU_VERSION) ", package name " KSU_PACKAGE_NAME "\n");
+#endif
 #ifdef CONFIG_KSU_DEBUG
     pr_alert("*************************************************************");
     pr_alert("**     NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE    **");
