@@ -1036,6 +1036,64 @@ def fix_module_blacklist_c(ksu_dir: Path):
             print(f"[SUSFS-KSU-PORT] Guarded KSU_MODULE_BLACKLIST_GUARD against CONFIG_KSU_SUSFS in {p}")
 
 
+def fix_kernel_umount_c(ksu_dir: Path):
+    """KernelSU-Next in-tree: the SuSFS hunk dropping the uid/zygote checks in
+    ksu_handle_umount() is misdetected as already applied (the extra
+    ksu_kernel_umount_enabled guard breaks its context), leaving a .rej.
+    SuSFS sus_mount handles the filtering, so drop the checks manually."""
+    p = ksu_dir / "feature" / "kernel_umount.c"
+    rej = p.with_suffix(".c.rej")
+    if not p.is_file() or not rej.is_file():
+        return
+    s = p.read_text(encoding="utf-8", errors="ignore")
+    new = re.sub(
+        r"^[ \t]*// There are 6 scenarios:.*?^[ \t]*// umount the target mnt",
+        "\t// umount the target mnt",
+        s,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if new != s and "is_zygote_child" not in new:
+        p.write_text(new, encoding="utf-8")
+        rej.unlink()
+        print(f"[SUSFS-KSU-PORT] Resolved {p} (dropped uid/zygote umount checks for SuSFS)")
+    else:
+        print(f"[SUSFS-KSU-PORT] WARNING: could not resolve {p}")
+
+
+def fix_dispatch_c(ksu_dir: Path):
+    """KernelSU-Next in-tree: fix_init_c() removes the ksu_bundled /
+    ksu_late_loaded globals, so do_get_info() must drop the matching
+    flag reporting too; its SuSFS hunk rejects on the extra
+    ksuver_override block shifting the context."""
+    p = ksu_dir / "supercall" / "dispatch.c"
+    rej = p.with_suffix(".c.rej")
+    if not p.is_file() or not rej.is_file():
+        return
+    s = p.read_text(encoding="utf-8", errors="ignore")
+    new = re.sub(
+        r"^[ \t]*if\s*\(\s*ksu_bundled\s*\)\s*\{\s*\n[ \t]*cmd\.flags\s*\|=\s*KSU_GET_INFO_FLAG_BUNDLED;\s*\n[ \t]*\}\s*\n",
+        "",
+        s,
+        flags=re.MULTILINE,
+    )
+    new = re.sub(
+        r"^[ \t]*if\s*\(\s*ksu_late_loaded\s*\)\s*\{\s*\n[ \t]*cmd\.flags\s*\|=\s*KSU_GET_INFO_FLAG_LATE_LOAD;\s*\n[ \t]*\}\s*\n",
+        "",
+        new,
+        flags=re.MULTILINE,
+    )
+    new = new.replace(
+        "if (ksu_preinit_enabled_param() && !ksu_late_loaded) {",
+        "if (ksu_preinit_enabled_param()) {",
+    )
+    if "ksu_bundled" not in new and "ksu_late_loaded" not in new:
+        p.write_text(new, encoding="utf-8")
+        rej.unlink()
+        print(f"[SUSFS-KSU-PORT] Resolved {p} (dropped bundled/late-load get_info flags)")
+    else:
+        print(f"[SUSFS-KSU-PORT] WARNING: could not resolve {p}")
+
+
 def fix_abi_compat(ksu_dir: Path, kernel_dir: Path):
     susfs_c = kernel_dir / "fs" / "susfs.c"
     if not susfs_c.is_file():
@@ -1146,6 +1204,8 @@ def main():
         fix_setuid_hook_c(ksu_dir)
         fix_app_profile_c(ksu_dir)
         fix_module_blacklist_c(ksu_dir)
+        fix_kernel_umount_c(ksu_dir)
+        fix_dispatch_c(ksu_dir)
 
         rejs = sorted(ksu_dir.rglob("*.rej"))
         if rejs:
