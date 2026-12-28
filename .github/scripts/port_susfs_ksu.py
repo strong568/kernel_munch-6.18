@@ -521,7 +521,22 @@ def fix_init_c(ksu_dir: Path):
     if not p.is_file():
         return
     s = p.read_text(encoding="utf-8", errors="ignore")
-    if not rej.is_file() and "ksu_syscall_hook_init" not in s and "ksu_late_loaded" not in s:
+    # KernelSU-Next: the SuSFS patch drops #include "hook/lsm_hook.h" and the
+    # ksu_lsm_hook_init() call, but kernelsu_exit() still calls
+    # ksu_lsm_hook_exit(), which then has no declaration (implicit-function-
+    # declaration error). Keep the exit call (it unhooks tracked LSM hooks)
+    # and restore the include below.
+    needs_lsm_hook_inc = (
+        "ksu_lsm_hook_exit();" in s
+        and '#include "hook/lsm_hook.h"' not in s
+        and (ksu_dir / "hook" / "lsm_hook.h").is_file()
+    )
+    if (
+        not rej.is_file()
+        and "ksu_syscall_hook_init" not in s
+        and "ksu_late_loaded" not in s
+        and not needs_lsm_hook_inc
+    ):
         return
 
     has_avc_spoof = "ksu_avc_spoof_init" in s
@@ -542,6 +557,8 @@ def fix_init_c(ksu_dir: Path):
         add_incs.append('#include "hook/setuid_hook.h"')
     if '#include "feature/sucompat.h"' not in s:
         add_incs.append('#include "feature/sucompat.h"')
+    if needs_lsm_hook_inc:
+        add_incs.append('#include "hook/lsm_hook.h"')
     if add_incs:
         s = s.replace(
             '#include "preinit/preinit.h"',
