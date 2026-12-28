@@ -758,6 +758,12 @@
 		focaltech,reset-gpio = <&tlmm 33 GPIO_ACTIVE_HIGH>;
 		focaltech,max-touch-number = <10>;
 		focaltech,display-coords = <0 0 10800 24000>;
+		focaltech,open-min = <3000>;
+		focaltech,touch-range-array = <1 5 10 15 20>;
+		focaltech,touch-def-array = <3 3 3 3>;
+		focaltech,touch-expert-array = <10 10 10 10
+						20 20 15 10
+						20 20 20 10>;
 
 		vcc_i2c-supply = <&vreg_l1c_1p8>;
 		vdd-supply = <&vreg_l10c_3p3>;

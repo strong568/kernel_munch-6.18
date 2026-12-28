@@ -1,3 +1,5 @@
+> **POCO F4 (munch):** how to build this kernel is in [munch/README.md](munch/README.md).
+
 # How do I submit patches to Android Common Kernels
 
 1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.

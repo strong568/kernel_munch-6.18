@@ -199,6 +199,17 @@ static u16 map_class(struct selinux_map *map, u16 pol_value)
 	return SECCLASS_NULL;
 }
 
+/*
+ * Policies of Android 14 and older do not know system:firmware_load and deny
+ * what they do not know. The kernels they were made for did not ask for it, so
+ * do not take the firmware from every driver there.
+ */
+static bool perm_unknown_allowed(u16 tclass, unsigned int i, int allow_unknown)
+{
+	return allow_unknown || (tclass == SECCLASS_SYSTEM &&
+				 ((u32)1 << i) == SYSTEM__FIRMWARE_LOAD);
+}
+
 static void map_decision(struct selinux_map *map,
 			 u16 tclass, struct av_decision *avd,
 			 int allow_unknown)
@@ -211,7 +222,8 @@ static void map_decision(struct selinux_map *map,
 		for (i = 0, result = 0; i < n; i++) {
 			if (avd->allowed & mapping->perms[i])
 				result |= (u32)1<<i;
-			if (allow_unknown && !mapping->perms[i])
+			if (!mapping->perms[i] &&
+			    perm_unknown_allowed(tclass, i, allow_unknown))
 				result |= (u32)1<<i;
 		}
 		avd->allowed = result;
@@ -224,7 +236,8 @@ static void map_decision(struct selinux_map *map,
 		for (i = 0, result = 0; i < n; i++) {
 			if (avd->auditdeny & mapping->perms[i])
 				result |= (u32)1<<i;
-			if (!allow_unknown && !mapping->perms[i])
+			if (!mapping->perms[i] &&
+			    !perm_unknown_allowed(tclass, i, allow_unknown))
 				result |= (u32)1<<i;
 		}
 		/*
