@@ -203,6 +203,7 @@ CONFIG_USB_ACM=y
 CONFIG_USB_SERIAL=y
 CONFIG_USB_SERIAL_FTDI_SIO=y
 CONFIG_KSU=y
+CONFIG_NOMOUNT=y
 
 # What gki_defconfig builds in for every phone and this one has no use for
 
