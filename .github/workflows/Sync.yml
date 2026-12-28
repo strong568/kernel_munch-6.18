@@ -23,27 +23,45 @@ jobs:
           TARGET_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           TARGET_BRANCH="android17-6.18-olzhas0986"
 
-          # 1. So sánh commit SHA trước (chỉ mất ~1-2 giây)
-          UPSTREAM_SHA=$(git ls-remote "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}" | awk '{print $1}')
-          TARGET_SHA=$(git ls-remote "$TARGET_URL" "refs/heads/${TARGET_BRANCH}" | awk '{print $1}' || true)
+          # 1. Kiểm tra nhánh upstream
+          UPSTREAM_RC=0
+          UPSTREAM_OUT=$(git ls-remote --exit-code "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}") || UPSTREAM_RC=$?
+          if [ "$UPSTREAM_RC" -ne 0 ]; then
+            echo "Không tìm thấy nhánh ${UPSTREAM_BRANCH} ở upstream (mã lỗi: ${UPSTREAM_RC})."
+            exit "$UPSTREAM_RC"
+          fi
+          UPSTREAM_SHA=$(echo "$UPSTREAM_OUT" | awk 'NR==1 {print $1}')
 
-          if [ -z "$UPSTREAM_SHA" ]; then
-            echo "Không tìm thấy nhánh ${UPSTREAM_BRANCH} ở upstream."
-            exit 1
+          # 2. Kiểm tra nhánh đích (mã lỗi 2 = nhánh chưa tồn tại)
+          TARGET_RC=0
+          TARGET_OUT=$(git ls-remote --exit-code "$TARGET_URL" "refs/heads/${TARGET_BRANCH}") || TARGET_RC=$?
+          if [ "$TARGET_RC" -eq 0 ]; then
+            TARGET_SHA=$(echo "$TARGET_OUT" | awk 'NR==1 {print $1}')
+          elif [ "$TARGET_RC" -eq 2 ]; then
+            TARGET_SHA=""
+          else
+            echo "Lỗi khi truy cập repo đích (mã lỗi: ${TARGET_RC}). Kiểm tra lại token hoặc quyền truy cập."
+            exit "$TARGET_RC"
           fi
 
-          if [ "$UPSTREAM_SHA" = "$TARGET_SHA" ]; then
+          # 3. Nếu nhánh đã tồn tại và trùng commit mới nhất thì thoát
+          if [ -n "$TARGET_SHA" ] && [ "$UPSTREAM_SHA" = "$TARGET_SHA" ]; then
             echo "Nhánh ${TARGET_BRANCH} đã trùng commit mới nhất (${UPSTREAM_SHA}). Bỏ qua sync."
             exit 0
           fi
 
-          echo "Cần đồng bộ: ${TARGET_SHA:-chưa có nhánh} -> ${UPSTREAM_SHA}"
-
-          # 2. Bare repo + chỉ tải đúng 1 nhánh (không tải tags, không checkout file)
+          # 4. Bare repo + chỉ tải đúng 1 nhánh (không tải tags, không checkout file)
+          rm -rf repo.git
           git init --bare repo.git
           cd repo.git
           git fetch --no-tags "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}:refs/heads/${TARGET_BRANCH}"
 
-          # 3. Push sang nhánh đích
-          git push --force "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"
+          # 5. Tạo nhánh mới nếu chưa có, hoặc ép đồng bộ nếu đã có
+          if [ -z "$TARGET_SHA" ]; then
+            echo "Nhánh ${TARGET_BRANCH} chưa tồn tại -> Đang tạo mới từ ${UPSTREAM_BRANCH} (${UPSTREAM_SHA})..."
+            git push "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"
+          else
+            echo "Cập nhật ${TARGET_BRANCH}: ${TARGET_SHA} -> ${UPSTREAM_SHA}..."
+            git push --force "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"
+          fi
           
