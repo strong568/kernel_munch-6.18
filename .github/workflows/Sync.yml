@@ -1,0 +1,40 @@
+name: Sync Kernel Branch
+
+on:
+  schedule:
+    - cron: "0 */6 * * *" # Chạy mỗi 6 giờ (UTC)
+  workflow_dispatch: # Cho phép chạy thủ công trên tab Actions
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Sync upstream branch to target branch
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          UPSTREAM_URL="https://github.com/olzhas0986/kernel_munch-6.18.git"
+          UPSTREAM_BRANCH="android17-6.18"
+          TARGET_BRANCH="android17-6.18-olzhas0986"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+
+          # Ép đồng bộ đúng theo upstream (dùng --force-with-lease nếu muốn an toàn hơn)
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "refs/remotes/upstream/${UPSTREAM_BRANCH}:refs/heads/${TARGET_BRANCH}" --force
+          
