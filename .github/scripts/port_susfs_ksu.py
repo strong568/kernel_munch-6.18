@@ -521,13 +521,23 @@ def fix_init_c(ksu_dir: Path):
     if not p.is_file():
         return
     s = p.read_text(encoding="utf-8", errors="ignore")
-    # KernelSU-Next: the SuSFS patch drops #include "hook/lsm_hook.h" and the
-    # ksu_lsm_hook_init() call, but kernelsu_exit() still calls
-    # ksu_lsm_hook_exit(), which then has no declaration (implicit-function-
-    # declaration error). Keep the exit call (it unhooks tracked LSM hooks)
-    # and restore the include below.
+    # KernelSU-Next: the SuSFS patch removes the whole lsm_hook subsystem
+    # (hook/lsm_hook.o from Kbuild, the include, ksu_lsm_hook_init() and
+    # ksu_lsm_hook_exit()), but the exit-call hunk rejects against Next's
+    # tab-indented kernelsu_exit(), leaving a call to a symbol that is no
+    # longer linked (undefined symbol at vmlinux link). Nothing registers
+    # LSM hooks after the port, so drop the leftover exit call to match
+    # the patch. If a fork keeps lsm_hook.o in Kbuild, keep the call and
+    # restore its declaration instead.
+    kbuild = ksu_dir / "Kbuild"
+    lsm_hook_linked = (
+        kbuild.is_file()
+        and "hook/lsm_hook.o" in kbuild.read_text(encoding="utf-8", errors="ignore")
+    )
+    drop_lsm_hook_exit = "ksu_lsm_hook_exit();" in s and not lsm_hook_linked
     needs_lsm_hook_inc = (
         "ksu_lsm_hook_exit();" in s
+        and lsm_hook_linked
         and '#include "hook/lsm_hook.h"' not in s
         and (ksu_dir / "hook" / "lsm_hook.h").is_file()
     )
@@ -536,8 +546,11 @@ def fix_init_c(ksu_dir: Path):
         and "ksu_syscall_hook_init" not in s
         and "ksu_late_loaded" not in s
         and not needs_lsm_hook_inc
+        and not drop_lsm_hook_exit
     ):
         return
+    if drop_lsm_hook_exit:
+        s = re.sub(r"^[ \t]*ksu_lsm_hook_exit\(\);\r?\n", "", s, flags=re.MULTILINE)
 
     has_avc_spoof = "ksu_avc_spoof_init" in s
     has_spoof_uname = "ksu_restore_spoofed_uname" in s
