@@ -11853,6 +11853,10 @@ struct hdd_context *hdd_context_create(struct device *dev)
 	}
 
 	status = cfg_parse(WLAN_INI_FILE);
+#ifdef WLAN_INI_FILE_MIUI
+	if (QDF_IS_STATUS_ERROR(status))
+		status = cfg_parse(WLAN_INI_FILE_MIUI);
+#endif
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to parse cfg %s; status:%d\n",
 			WLAN_INI_FILE, status);
