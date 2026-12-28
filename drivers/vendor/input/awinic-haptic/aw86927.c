@@ -18,6 +18,8 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/firmware.h>
+#include <linux/initrd.h>
+#include <linux/kernel_read_file.h>
 #include <linux/slab.h>
 #include <linux/version.h>
 #include <linux/input.h>
@@ -2053,6 +2055,7 @@ static void aw86927_ram_loaded(const struct firmware *cont, void *context)
 	aw86927_fw->len = cont->size;
 	memcpy(aw86927_fw->data, cont->data, cont->size);
 	release_firmware(cont);
+	aw86927->ram_init = 0;
 	ret = aw86927_container_update(aw86927, aw86927_fw);
 	if (ret) {
 		aw_err("%s: ram firmware update failed!\n",
@@ -2070,7 +2073,6 @@ static void aw86927_ram_loaded(const struct firmware *cont, void *context)
 
 static int aw86927_ram_update(struct aw86927 *aw86927)
 {
-	aw86927->ram_init = 0;
 	aw86927->rtp_init = 0;
 	return request_firmware_nowait(THIS_MODULE, FW_ACTION_UEVENT,
 				       awinic_ram_name, aw86927->dev,
@@ -2078,6 +2080,37 @@ static int aw86927_ram_update(struct aw86927 *aw86927)
 }
 
 #ifdef AW_RAM_UPDATE_DELAY
+/*
+ * The policy of a recovery may be too old to know the permission to load
+ * firmware and deny it for good. Take the file from the ramdisk before init
+ * loads a policy; release_firmware() frees both parts.
+ */
+static void aw86927_ram_load_ramdisk(struct aw86927 *aw86927)
+{
+	struct firmware *fw;
+	void *data = NULL;
+	ssize_t size;
+
+	fw = kzalloc(sizeof(*fw), GFP_KERNEL);
+	if (!fw)
+		return;
+
+	wait_for_initramfs();
+	size = kernel_read_file_from_path(AW_RAM_RAMDISK_FILE, 0, &data,
+					  SZ_128K, NULL, READING_FIRMWARE);
+	if (size <= 2) {
+		if (size >= 0)
+			vfree(data);
+		kfree(fw);
+		return;
+	}
+	fw->data = data;
+	fw->size = size;
+	aw86927_ram_loaded(fw, aw86927);
+	dev_info(aw86927->dev, "waveforms from the ramdisk: %s\n",
+		 aw86927->ram_init ? "loaded" : "failed");
+}
+
 static void aw86927_ram_work_routine(struct work_struct *work)
 {
 	struct aw86927 *aw86927 =
@@ -2085,8 +2118,15 @@ static void aw86927_ram_work_routine(struct work_struct *work)
 
 	aw_info("%s enter\n", __func__);
 
+	if (!aw86927->ram_ramdisk_done) {
+		aw86927->ram_ramdisk_done = true;
+		aw86927_ram_load_ramdisk(aw86927);
+		/* The file of the vendor image replaces it in Android */
+		queue_delayed_work(aw86927->work_queue, &aw86927->ram_work,
+				   msecs_to_jiffies(5000));
+		return;
+	}
 	aw86927_ram_update(aw86927);
-
 }
 #endif
 
@@ -2454,12 +2494,9 @@ int aw86927_haptic_init(struct aw86927 *aw86927)
 int aw86927_ram_init(struct aw86927 *aw86927)
 {
 #ifdef AW_RAM_UPDATE_DELAY
-	int ram_timer_val = 5000;
-
 	aw_info("%s enter\n", __func__);
 	INIT_DELAYED_WORK(&aw86927->ram_work, aw86927_ram_work_routine);
-	queue_delayed_work(aw86927->work_queue, &aw86927->ram_work,
-			   msecs_to_jiffies(ram_timer_val));
+	queue_delayed_work(aw86927->work_queue, &aw86927->ram_work, 0);
 #else
 	aw86927_ram_update(aw86927);
 #endif

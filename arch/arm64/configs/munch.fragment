@@ -215,6 +215,7 @@ CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
 CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+CONFIG_NOMOUNT=y
 
 # What gki_defconfig builds in for every phone and this one has no use for
 
@@ -372,7 +373,7 @@ CONFIG_DEBUG_INFO_BTF_NO_DRIVERS=y
 # CONFIG_VSOCKETS is not set
 # CONFIG_ARM_PKVM_GUEST is not set
 # CONFIG_PKVM_PVIOMMU is not set
-# CONFIG_EFI is not set
+CONFIG_EFI=y
 # CONFIG_PTP_1588_CLOCK_KVM is not set
 
 # Hardware that the phone neither has nor can get over USB
