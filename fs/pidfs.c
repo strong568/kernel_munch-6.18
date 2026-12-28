@@ -259,9 +259,11 @@ static __poll_t pidfd_poll(struct file *file, struct poll_table_struct *pts)
 	 */
 	guard(rcu)();
 	task = pid_task(pid, PIDTYPE_PID);
-	if (!task)
-		poll_flags = EPOLLIN | EPOLLRDNORM | EPOLLHUP;
-	else if (task->exit_state && !delay_group_leader(task))
+	/*
+	 * No EPOLLHUP for a reaped task, as before 6.9: the lmkd of Android 14
+	 * takes every EPOLLHUP for a lost connection to system_server.
+	 */
+	if (!task || (task->exit_state && !delay_group_leader(task)))
 		poll_flags = EPOLLIN | EPOLLRDNORM;
 
 	return poll_flags;
