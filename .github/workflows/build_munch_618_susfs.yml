@@ -10,7 +10,7 @@ on:
         type: choice
         options:
           - android17-6.18
-          - android17-6.18-bck
+          - android17-6.18-olzhas0986
           - android17-6.18-munch
           - android17-6.18-munch-susfs
           - port419-sde
