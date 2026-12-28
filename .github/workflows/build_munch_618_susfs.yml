@@ -768,12 +768,12 @@ jobs:
           fi
 
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
-            ./scripts/config --file out/.config --enable FS_NOMOUNT
+            ./scripts/config --file out/.config --enable NOMOUNT
           fi
 
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="$KBUILD_LOCALVERSION" olddefconfig
           echo "=== Active KSU / Multi-Manager / SuSFS / NoMount configs ==="
-          grep -E "^CONFIG_(KSU|.*MULTI_MANAGER|SUSFS|FS_NOMOUNT|LTO|WERROR|LOCALVERSION|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL)" out/.config || true
+          grep -E "^CONFIG_(KSU|.*MULTI_MANAGER|SUSFS|NOMOUNT|LTO|WERROR|LOCALVERSION|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL)" out/.config || true
 
       - name: Compile Kernel (Image, DTB, DTBO)
         id: compile
