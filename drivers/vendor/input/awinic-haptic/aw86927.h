@@ -195,6 +195,7 @@ struct aw86927 {
 
 	unsigned char rtp_init;
 	unsigned char ram_init;
+	bool ram_ramdisk_done;
 	unsigned char rtp_routine_on;
 
 	unsigned int f0;

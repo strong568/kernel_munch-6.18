@@ -68,6 +68,7 @@
 #define DEBUG
 /* #define TEST_RTP */
 #define AW_RAM_UPDATE_DELAY
+#define AW_RAM_RAMDISK_FILE	"/vendor/firmware/aw8697_haptic.bin"
 #define ENABLE_PIN_CONTROL
 #define AW_CHECK_RAM_DATA
 #define AW_CHECK_QUAL
