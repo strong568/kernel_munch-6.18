@@ -84,7 +84,7 @@ on:
       enable_nomount:
         description: "Tích hợp NoMount (dev branch)"
         required: true
-        default: false
+        default: true
         type: boolean
       lto_mode:
         description: "Chế độ LTO (config gốc là none)"
