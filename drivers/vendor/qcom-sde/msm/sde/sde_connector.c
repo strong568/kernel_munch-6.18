@@ -140,6 +140,39 @@ static const struct backlight_ops sde_backlight_device_ops = {
 	.get_brightness = sde_backlight_device_get_brightness,
 };
 
+/*
+ * The lights service of MIUI does not set the brightness itself: it writes the
+ * value here, SurfaceFlinger polls the file and sets the brightness together
+ * with the frame that belongs to it.
+ */
+static ssize_t brightness_clone_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct sde_connector *c_conn = bl_get_data(to_backlight_device(dev));
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(c_conn->brightness_clone));
+}
+
+static ssize_t brightness_clone_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct sde_connector *c_conn = bl_get_data(to_backlight_device(dev));
+	char *envp[] = { "SOURCE=sysfs", NULL };
+	unsigned int brightness;
+	int rc;
+
+	rc = kstrtouint(buf, 0, &brightness);
+	if (rc)
+		return rc;
+
+	WRITE_ONCE(c_conn->brightness_clone, brightness);
+	kobject_uevent_env(&dev->kobj, KOBJ_CHANGE, envp);
+	sysfs_notify(&dev->kobj, NULL, "brightness_clone");
+
+	return count;
+}
+static DEVICE_ATTR_RW(brightness_clone);
+
 static int sde_backlight_setup(struct sde_connector *c_conn,
 					struct drm_device *dev)
 {
@@ -185,6 +218,8 @@ static int sde_backlight_setup(struct sde_connector *c_conn,
 		c_conn->bl_device = NULL;
 		return -ENODEV;
 	}
+	if (device_create_file(&c_conn->bl_device->dev, &dev_attr_brightness_clone))
+		SDE_ERROR("Failed to create brightness_clone\n");
 	return 0;
 }
 
