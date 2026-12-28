@@ -670,19 +670,33 @@ def fix_sucompat_c(ksu_dir: Path):
 def fix_pkg_observer_c(ksu_dir: Path):
     p = ksu_dir / "manager" / "pkg_observer.c"
     rej = p.with_suffix(".c.rej")
-    if not p.is_file() or not rej.is_file():
+    if not p.is_file():
         return
     s = p.read_text(encoding="utf-8", errors="ignore")
+    orig = s
+    # KernelSU-Next indents with tabs where the SuSFS patch context uses
+    # spaces, so the hunks renaming g -> ksu_fsnotify_group in
+    # add_mark_on_inode()/unwatch_one_dir() reject while the declaration
+    # rename applies, leaving 'g' undeclared. Fix those two call sites
+    # wherever they survive, reject or not.
+    if "static struct fsnotify_group *ksu_fsnotify_group;" in s:
+        s = re.sub(
+            r"(fsnotify_(?:init|destroy)_mark\([^)]*?,\s*)g(\s*\))",
+            r"\g<1>ksu_fsnotify_group\g<2>",
+            s,
+        )
     idx = s.find("static struct watch_dir g_watch")
     if idx < 0:
         idx = s.find("int ksu_observer_init")
-    if idx >= 0:
+    if idx >= 0 and rej.is_file():
         tail = s[idx:]
         tail = re.sub(r"\bg_watch\b", "ksu_watch_dir_data_system", tail)
         tail = re.sub(r"\bg\b", "ksu_fsnotify_group", tail)
         s = s[:idx] + tail
+    if s != orig or rej.is_file():
         p.write_text(s, encoding="utf-8")
-        rej.unlink()
+        if rej.is_file():
+            rej.unlink()
         print(f"[SUSFS-KSU-PORT] Resolved {p}")
 
 
