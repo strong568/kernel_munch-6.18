@@ -3,7 +3,7 @@ name: Sync Kernel Branch
 on:
   schedule:
     - cron: "0 */6 * * *" # Chạy mỗi 6 giờ (UTC)
-  workflow_dispatch: # Cho phép chạy thủ công trên tab Actions
+  workflow_dispatch:
 
 jobs:
   sync:
@@ -12,12 +12,6 @@ jobs:
       contents: write
 
     steps:
-      - name: Checkout target repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
       - name: Sync upstream branch to target branch
         env:
           GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
@@ -26,15 +20,30 @@ jobs:
 
           UPSTREAM_URL="https://github.com/olzhas0986/kernel_munch-6.18.git"
           UPSTREAM_BRANCH="android17-6.18"
+          TARGET_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           TARGET_BRANCH="android17-6.18-olzhas0986"
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # 1. So sánh commit SHA trước (chỉ mất ~1-2 giây)
+          UPSTREAM_SHA=$(git ls-remote "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}" | awk '{print $1}')
+          TARGET_SHA=$(git ls-remote "$TARGET_URL" "refs/heads/${TARGET_BRANCH}" | awk '{print $1}' || true)
 
-          git remote add upstream "$UPSTREAM_URL"
-          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          if [ -z "$UPSTREAM_SHA" ]; then
+            echo "Không tìm thấy nhánh ${UPSTREAM_BRANCH} ở upstream."
+            exit 1
+          fi
 
-          # Ép đồng bộ đúng theo upstream (dùng --force-with-lease nếu muốn an toàn hơn)
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-            "refs/remotes/upstream/${UPSTREAM_BRANCH}:refs/heads/${TARGET_BRANCH}" --force
+          if [ "$UPSTREAM_SHA" = "$TARGET_SHA" ]; then
+            echo "Nhánh ${TARGET_BRANCH} đã trùng commit mới nhất (${UPSTREAM_SHA}). Bỏ qua sync."
+            exit 0
+          fi
+
+          echo "Cần đồng bộ: ${TARGET_SHA:-chưa có nhánh} -> ${UPSTREAM_SHA}"
+
+          # 2. Bare repo + chỉ tải đúng 1 nhánh (không tải tags, không checkout file)
+          git init --bare repo.git
+          cd repo.git
+          git fetch --no-tags "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}:refs/heads/${TARGET_BRANCH}"
+
+          # 3. Push sang nhánh đích
+          git push --force "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"
           
