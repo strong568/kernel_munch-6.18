@@ -23,6 +23,7 @@ obj-$(CONFIG_CNSS_GENL)				+= wlan/cnss_genl/
 obj-$(CONFIG_QCA_CLD_WLAN)			+= wlan/qcacld-3.0/
 obj-y						+= nfc/nq-nci/
 obj-y						+= power/qcom/ power/ti/
+obj-$(CONFIG_QTI_BCL_PMIC5)			+= thermal/bcl_pmic5.o
 obj-y						+= usbpd/
 obj-$(CONFIG_QCOM_ABL_DT_FIXUP)			+= soc/abl_dt_fixup.o
 obj-$(CONFIG_MSM_RUN_QUEUE_STATS)		+= soc/rq_stats.o

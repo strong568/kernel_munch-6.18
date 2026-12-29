@@ -1989,8 +1989,7 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 	/* make sure ADRENO_DEVICE_STARTED is not set here */
 	WARN_ON(test_bit(ADRENO_DEVICE_STARTED, &adreno_dev->priv));
 
-	irq_latency_qos_set(&device->pwrctrl.pm_qos_req_dma,
-			device->pwrctrl.interrupt_num, pmqos_wakeup_vote);
+	kgsl_pwrctrl_irq_latency(device, pmqos_wakeup_vote);
 
 	regulator_left_on = regulators_left_on(device);
 
@@ -2209,8 +2208,7 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 	set_bit(ADRENO_DEVICE_STARTED, &adreno_dev->priv);
 
 	if (pmqos_active_vote != pmqos_wakeup_vote)
-		irq_latency_qos_set(&device->pwrctrl.pm_qos_req_dma,
-				device->pwrctrl.interrupt_num, pmqos_active_vote);
+		kgsl_pwrctrl_irq_latency(device, pmqos_active_vote);
 
 	/* Send OOB request to allow IFPC */
 	gmu_core_dev_oob_clear(device, oob_gpu);
@@ -2245,8 +2243,7 @@ error_pwr_off:
 	kgsl_pwrctrl_change_state(device, state);
 
 	if (pmqos_active_vote != pmqos_wakeup_vote)
-		irq_latency_qos_set(&device->pwrctrl.pm_qos_req_dma,
-				device->pwrctrl.interrupt_num, pmqos_active_vote);
+		kgsl_pwrctrl_irq_latency(device, pmqos_active_vote);
 
 	if (device->pwrctrl.gpu_cfg)
 		msm_bus_scale_client_update_request(device->pwrctrl.gpu_cfg,

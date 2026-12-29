@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/* PMIC5 BCL sensors and trips from the munch stock overlay. */
+
+&spmi_bus {
+	pmic@2 {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pm8150b_bcl: bcl@1d00 {
+			compatible = "qcom,bcl-v5";
+			reg = <0x1d00>;
+			interrupts = <2 0x1d 0 IRQ_TYPE_EDGE_RISING>,
+				     <2 0x1d 1 IRQ_TYPE_EDGE_RISING>,
+				     <2 0x1d 2 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "bcl-lvl0", "bcl-lvl1", "bcl-lvl2";
+			#thermal-sensor-cells = <1>;
+		};
+	};
+
+	pmic@4 {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pm8150l_bcl: bcl@3d00 {
+			compatible = "qcom,bcl-v5";
+			reg = <0x3d00>;
+			interrupts = <4 0x3d 0 IRQ_TYPE_EDGE_RISING>,
+				     <4 0x3d 1 IRQ_TYPE_EDGE_RISING>,
+				     <4 0x3d 2 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "bcl-lvl0", "bcl-lvl1", "bcl-lvl2";
+			#thermal-sensor-cells = <1>;
+		};
+	};
+};
+
+/*
+ * Only the hardware levels drive cooling. Stock CPU isolation devices
+ * are absent here, and stock leaves PM8150L level zones disabled.
+ * Report voltage as -mV to implement the downstream tracks-low trips.
+ * For a binary level, 6.18 needs zero hysteresis to release at 0
+ * (temperature < trip - hysteresis).
+ */
+&{/} {
+	thermal-zones {
+		pm8150b-ibat-lvl0 {
+			thermal-sensors = <&pm8150b_bcl 0>;
+
+			trips {
+				ibat-lvl0 {
+					temperature = <5500>;
+					hysteresis = <200>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150b-ibat-lvl1 {
+			thermal-sensors = <&pm8150b_bcl 1>;
+
+			trips {
+				ibat-lvl1 {
+					temperature = <8000>;
+					hysteresis = <200>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150b-vbat-lvl0 {
+			thermal-sensors = <&pm8150b_bcl 2>;
+
+			trips {
+				vbat-lvl0 {
+					temperature = <(-3000)>;
+					hysteresis = <200>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150b-vbat-lvl1 {
+			thermal-sensors = <&pm8150b_bcl 3>;
+
+			trips {
+				vbat-lvl1 {
+					temperature = <(-2800)>;
+					hysteresis = <200>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150b-vbat-lvl2 {
+			thermal-sensors = <&pm8150b_bcl 4>;
+
+			trips {
+				vbat-lvl2 {
+					temperature = <(-2600)>;
+					hysteresis = <200>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150b-bcl-lvl0 {
+			thermal-sensors = <&pm8150b_bcl 5>;
+			polling-delay-passive = <100>;
+
+			trips {
+				bcl_lvl0: bcl-lvl0 {
+					temperature = <1>;
+					hysteresis = <0>;
+					type = "passive";
+				};
+			};
+#ifdef MUNCH_BCL_GPU
+			cooling-maps {
+				map0 {
+					trip = <&bcl_lvl0>;
+					cooling-device = <&msm_gpu 2 2>;
+				};
+			};
+#endif
+		};
+
+		pm8150b-bcl-lvl1 {
+			thermal-sensors = <&pm8150b_bcl 6>;
+			polling-delay-passive = <100>;
+
+			trips {
+				bcl_lvl1: bcl-lvl1 {
+					temperature = <1>;
+					hysteresis = <0>;
+					type = "passive";
+				};
+			};
+#ifdef MUNCH_BCL_GPU
+			cooling-maps {
+				map0 {
+					trip = <&bcl_lvl1>;
+					cooling-device = <&msm_gpu 4 4>;
+				};
+			};
+#endif
+		};
+
+		pm8150b-bcl-lvl2 {
+			thermal-sensors = <&pm8150b_bcl 7>;
+			polling-delay-passive = <100>;
+
+			trips {
+				bcl_lvl2: bcl-lvl2 {
+					temperature = <1>;
+					hysteresis = <0>;
+					type = "passive";
+				};
+			};
+#ifdef MUNCH_BCL_GPU
+			cooling-maps {
+				map0 {
+					trip = <&bcl_lvl2>;
+					/* Stock THERMAL_MAX_LIMIT, seven KGSL OPPs. */
+					cooling-device = <&msm_gpu 6 6>;
+				};
+			};
+#endif
+		};
+
+		pm8150l-vph-lvl0 {
+			thermal-sensors = <&pm8150l_bcl 2>;
+
+			trips {
+				vph-lvl0 {
+					temperature = <(-3000)>;
+					hysteresis = <200>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150l-vph-lvl1 {
+			thermal-sensors = <&pm8150l_bcl 3>;
+
+			trips {
+				vph-lvl1 {
+					temperature = <(-2750)>;
+					hysteresis = <200>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150l-vph-lvl2 {
+			thermal-sensors = <&pm8150l_bcl 4>;
+
+			trips {
+				vph-lvl2 {
+					temperature = <(-2500)>;
+					hysteresis = <200>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150l-bcl-lvl0 {
+			thermal-sensors = <&pm8150l_bcl 5>;
+			polling-delay-passive = <100>;
+
+			trips {
+				bcl-lvl0 {
+					temperature = <1>;
+					hysteresis = <0>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150l-bcl-lvl1 {
+			thermal-sensors = <&pm8150l_bcl 6>;
+			polling-delay-passive = <100>;
+
+			trips {
+				bcl-lvl1 {
+					temperature = <1>;
+					hysteresis = <0>;
+					type = "passive";
+				};
+			};
+		};
+
+		pm8150l-bcl-lvl2 {
+			thermal-sensors = <&pm8150l_bcl 7>;
+			polling-delay-passive = <100>;
+
+			trips {
+				bcl-lvl2 {
+					temperature = <1>;
+					hysteresis = <0>;
+					type = "passive";
+				};
+			};
+		};
+	};
+};

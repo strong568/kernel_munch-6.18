@@ -2231,6 +2231,30 @@ static bool pwrlevel_uses_ib(struct msm_bus_scale_pdata *bus_scale_table,
 		return false;
 }
 
+static void kgsl_pwrctrl_irq_latency_work(struct work_struct *work)
+{
+	struct kgsl_pwrctrl *pwr = container_of(work, struct kgsl_pwrctrl,
+						pm_qos_ws);
+	int latency_us = READ_ONCE(pwr->pm_qos_latency);
+
+	if (latency_us < 0)
+		irq_latency_qos_clear(&pwr->pm_qos_req_dma);
+	else
+		irq_latency_qos_set(&pwr->pm_qos_req_dma, pwr->interrupt_num,
+				    latency_us);
+}
+
+/*
+ * The callers hold device->mutex. A new frequency limit takes the device PM
+ * QoS lock, then the devfreq lock, then device->mutex. So don't take the
+ * device PM QoS lock here, leave it to a worker.
+ */
+void kgsl_pwrctrl_irq_latency(struct kgsl_device *device, int latency_us)
+{
+	WRITE_ONCE(device->pwrctrl.pm_qos_latency, latency_us);
+	queue_work(system_highpri_wq, &device->pwrctrl.pm_qos_ws);
+}
+
 int kgsl_pwrctrl_init(struct kgsl_device *device)
 {
 	int i, k, m, n = 0, result, freq;
@@ -2401,6 +2425,7 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 		goto error_cleanup_bus_ib;
 
 	INIT_WORK(&pwr->thermal_cycle_ws, kgsl_thermal_cycle);
+	INIT_WORK(&pwr->pm_qos_ws, kgsl_pwrctrl_irq_latency_work);
 	timer_setup(&pwr->thermal_timer, kgsl_thermal_timer, 0);
 
 	pwr->sysfs_pwr_limit = kgsl_pwr_limits_add(KGSL_DEVICE_3D0);
@@ -2882,7 +2907,7 @@ _slumber(struct kgsl_device *device)
 		kgsl_pwrctrl_disable(device);
 		kgsl_pwrscale_sleep(device);
 		kgsl_pwrctrl_set_state(device, KGSL_STATE_SLUMBER);
-		irq_latency_qos_clear(&device->pwrctrl.pm_qos_req_dma);
+		kgsl_pwrctrl_irq_latency(device, -1);
 		break;
 	case KGSL_STATE_SUSPEND:
 		complete_all(&device->hwaccess_gate);
