@@ -442,7 +442,7 @@ jobs:
           KSU_DIR=$(readlink -f drivers/kernelsu 2>/dev/null || echo drivers/kernelsu)
           VER=$(grep -oE 'KSU_VERSION := [0-9]+' "$KSU_DIR/Kbuild" 2>/dev/null | grep -oE '[0-9]+' || echo unknown)
           TAG=$(grep -oE 'KSU_VERSION_TAG := [^ ]+' "$KSU_DIR/Kbuild" 2>/dev/null | awk '{print $3}' || echo unknown)
-          PKG=$(grep -rhoE '"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\.(kernelsu|manager)[a-z0-9_.]*"' "$KSU_DIR" 2>/dev/null | head -1 | tr -d '"'); [ -z "$PKG" ] && PKG="me.weishu.kernelsu (default)"
+          PKG=$(grep -rhoE 'KSU_MANAGER_PACKAGE[^"]*"[^"]+"' "$KSU_DIR" 2>/dev/null | grep -oE '"[a-z][a-z0-9_.]+"' | head -1 | tr -d '"'); [ -z "$PKG" ] && PKG="me.weishu.kernelsu"
           case "${{ matrix.ksu_variant }}" in
             keep-intree|ksu-next) NAME="KernelSU-Next Manager" ;;
             sukisu-ultra) NAME="SukiSU-Ultra Manager" ;;
@@ -458,9 +458,10 @@ jobs:
           esac
           # keep-intree: tự nhận diện biến thể từ cây, đổi KSU không cần sửa workflow
           if [ "${{ matrix.ksu_variant }}" = "keep-intree" ]; then
-            if grep -rqi "SukiSU" "$KSU_DIR/Kconfig" 2>/dev/null; then NAME="SukiSU Manager"
+            if grep -rqi "KernelSU-Next" "$KSU_DIR/Kconfig" "$KSU_DIR/Kbuild" 2>/dev/null; then NAME="KernelSU-Next Manager"
+            elif grep -rqi "SukiSU" "$KSU_DIR/Kconfig" 2>/dev/null; then NAME="SukiSU Manager"
             elif grep -rqi "BakaSU" "$KSU_DIR/Kconfig" 2>/dev/null; then NAME="BakaSU Manager"
-            elif ! grep -rqi "KernelSU-Next" "$KSU_DIR/Kconfig" "$KSU_DIR/Kbuild" 2>/dev/null; then NAME="KernelSU Manager"; fi
+            else NAME="KernelSU Manager"; fi
           fi
           echo "::notice title=KSU Manager (${{ matrix.ksu_variant }})::Tên: $NAME | Tên gói: $PKG | Phiên bản: $TAG (version code $VER)"
           echo "KSU Manager (${{ matrix.ksu_variant }}): $NAME | package=$PKG | version=$TAG ($VER)" >> "$GITHUB_STEP_SUMMARY"
@@ -1446,7 +1447,7 @@ jobs:
             echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
             echo "- **Branch:** \`${KERNEL_BRANCH}\`"
             echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
-            echo "- **KSU Manager:** tên/gói/phiên bản xem step Print KSU Manager info trong log từng job"
+            echo "- **KSU Manager:** KernelSU-Next Manager | package lấy từ KSU_MANAGER_PACKAGE của cây đã chọn (finasu/noroisu/midori-ksu/keep-intree đều tự đúng theo cây) (keep-intree, tự nhận diện từ cây; đổi KSU thì cập nhật dòng này)"
             echo "- **KSU Engine:** \`${EFF_KSU}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)"
             echo "- **NoMount:** \`${{ inputs.enable_nomount }}\` | **LTO:** \`${{ inputs.lto_mode }}\`"
             if [ "$BUILD_RESULT" != "success" ]; then
