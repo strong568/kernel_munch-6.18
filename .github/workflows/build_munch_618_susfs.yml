@@ -442,7 +442,7 @@ jobs:
           KSU_DIR=$(readlink -f drivers/kernelsu 2>/dev/null || echo drivers/kernelsu)
           VER=$(grep -oE 'KSU_VERSION := [0-9]+' "$KSU_DIR/Kbuild" 2>/dev/null | grep -oE '[0-9]+' || echo unknown)
           TAG=$(grep -oE 'KSU_VERSION_TAG := [^ ]+' "$KSU_DIR/Kbuild" 2>/dev/null | awk '{print $3}' || echo unknown)
-          PKG=$(grep -rhoE 'KSU_MANAGER_PACKAGE[^"]*"[^"]+"' "$KSU_DIR" 2>/dev/null | head -1 | grep -oE '"[^"]+"' | tr -d '"' || echo "me.weishu.kernelsu (default)")
+          PKG=$(grep -rhoE '"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\.(kernelsu|manager)[a-z0-9_.]*"' "$KSU_DIR" 2>/dev/null | head -1 | tr -d '"'); [ -z "$PKG" ] && PKG="me.weishu.kernelsu (default)"
           case "${{ matrix.ksu_variant }}" in
             keep-intree|ksu-next) NAME="KernelSU-Next Manager" ;;
             sukisu-ultra) NAME="SukiSU-Ultra Manager" ;;
