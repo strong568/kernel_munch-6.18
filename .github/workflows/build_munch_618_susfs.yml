@@ -265,23 +265,7 @@ jobs:
             ld.lld --version
           fi
           echo "USE_APT_FALLBACK=$USE_APT_FALLBACK" >> "$GITHUB_ENV"
-      
-      # Chú thích: khi chọn keep-intree, in thông tin KSU Manager tương ứng
-      - name: Print KSU Manager info (keep-intree)
-        if: ${{ matrix.ksu_variant == 'keep-intree' }}
-        working-directory: kernel
-        run: |
-          VER=$(grep -oE 'KSU_VERSION := [0-9]+' drivers/kernelsu/Kbuild | grep -oE '[0-9]+' || echo unknown)
-          TAG=$(grep -oE 'KSU_VERSION_TAG := [^ ]+' drivers/kernelsu/Kbuild | awk '{print $3}' || echo unknown)
-          PKG=$(grep -rhoE 'KSU_MANAGER_PACKAGE[^"]*"[^"]+"' drivers/kernelsu/ | head -1 | grep -oE '"[^"]+"' | tr -d '"' || echo "me.weishu.kernelsu (default)")
-          # Tự nhận diện biến thể từ cây in-tree, đổi KSU không cần sửa workflow
-          if grep -rqi "KernelSU-Next" drivers/kernelsu/Kconfig drivers/kernelsu/Kbuild 2>/dev/null; then NAME="KernelSU-Next Manager"
-          elif grep -rqi "SukiSU" drivers/kernelsu/Kconfig 2>/dev/null; then NAME="SukiSU Manager"
-          elif grep -rqi "BakaSU" drivers/kernelsu/Kconfig 2>/dev/null; then NAME="BakaSU Manager"
-          else NAME="KernelSU Manager"; fi
-          echo "::notice title=KSU Manager (keep-intree)::Tên: $NAME | Tên gói: $PKG | Phiên bản: $TAG (version code $VER)"
-          echo "KSU Manager: $NAME | package=$PKG | version=$TAG ($VER)" >> "$GITHUB_STEP_SUMMARY"
-          
+               
       - name: Setup KernelSU Engine (${{ matrix.edition }} / ${{ matrix.ksu_variant }})
         working-directory: kernel
         run: |
