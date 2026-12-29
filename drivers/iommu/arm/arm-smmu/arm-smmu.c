@@ -27,6 +27,10 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/munch_secure.h>
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+#include <asm/cacheflush.h>
+#endif
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/pci.h>
@@ -681,15 +685,16 @@ static int arm_smmu_alloc_context_bank(struct arm_smmu_domain *smmu_domain,
  * Each secure CVP or Venus bank gets its own pool, never shared across VMIDs.
  */
 #define CVP_PT_ORDER 5
-#define CVP_PT_BYTES (PAGE_SIZE << CVP_PT_ORDER)
+#define CVP_PT_BYTES(p) (PAGE_SIZE << (p)->order)
 #define CVP_PT_HLOS 3
 #define CVP_PT_PIXEL 10
 #define CVP_PT_NONPIXEL 11
 
 struct cvp_pt_pool {
 	void *base;
-	unsigned long used;
+	unsigned int order;
 	u64 owners;
+	unsigned long used[];
 };
 
 static void *cvp_pt_alloc(void *cookie, size_t size, gfp_t gfp)
@@ -700,8 +705,8 @@ static void *cvp_pt_alloc(void *cookie, size_t size, gfp_t gfp)
 
 	if (size > PAGE_SIZE)
 		return NULL;
-	for (i = 0; i < BIT(CVP_PT_ORDER); i++)
-		if (!test_and_set_bit_lock(i, &p->used))
+	for (i = 0; i < BIT(p->order); i++)
+		if (!test_and_set_bit_lock(i, p->used))
 			return memset(p->base + i * PAGE_SIZE, 0, PAGE_SIZE);
 	return NULL;
 }
@@ -711,7 +716,7 @@ static void cvp_pt_free(void *cookie, void *pages, size_t size)
 	struct arm_smmu_domain *d = cookie;
 	struct cvp_pt_pool *p = d->cvp_pt;
 
-	clear_bit_unlock((pages - p->base) >> PAGE_SHIFT, &p->used);
+	clear_bit_unlock((pages - p->base) >> PAGE_SHIFT, p->used);
 }
 
 static void cvp_pt_destroy(struct arm_smmu_domain *d)
@@ -725,14 +730,34 @@ static void cvp_pt_destroy(struct arm_smmu_domain *d)
 	if (!p)
 		return;
 	d->cvp_pt = NULL;
-	ret = qcom_scm_assign_mem(virt_to_phys(p->base), CVP_PT_BYTES,
+	ret = qcom_scm_assign_mem(virt_to_phys(p->base), CVP_PT_BYTES(p),
 				   &p->owners, &hlos, 1);
 	if (ret)
 		pr_err("CVP table reclaim failed (%d), retaining pages\n", ret);
-	else
-		free_pages((unsigned long)p->base, CVP_PT_ORDER);
+	else {
+		if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK))
+			memzero_explicit(p->base, CVP_PT_BYTES(p));
+		free_pages((unsigned long)p->base, p->order);
+	}
 	kfree(p);
 }
+
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+/* A DT property alone cannot prove the attached domain uses shared tables. */
+bool munch_secure_domain(struct device *dev, enum munch_vmid vmid)
+{
+	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
+	struct cvp_pt_pool *p;
+
+	/* Reclaim must not race a DMA flush queue still holding translations. */
+	if (!domain || domain->type == IOMMU_DOMAIN_DMA_FQ ||
+	    domain->ops != arm_smmu_ops.default_domain_ops ||
+	    vmid < MUNCH_BITSTREAM || vmid > MUNCH_NON_PIXEL)
+		return false;
+	p = to_smmu_domain(domain)->cvp_pt;
+	return p && p->owners == (BIT_ULL(MUNCH_HLOS) | BIT_ULL(vmid));
+}
+#endif
 
 static int cvp_pt_init(struct arm_smmu_domain *d, struct io_pgtable_cfg *cfg,
 		       struct device *dev, enum io_pgtable_fmt fmt)
@@ -742,39 +767,61 @@ static int cvp_pt_init(struct arm_smmu_domain *d, struct io_pgtable_cfg *cfg,
 		{ .perm = QCOM_SCM_PERM_READ },
 	};
 	struct cvp_pt_pool *p;
+	struct device_node *np = dev->of_node;
+	unsigned int order = CVP_PT_ORDER;
 	u32 vmid;
 	int ret;
 
-	if ((!of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank") &&
-	     !of_device_is_compatible(dev->of_node, "qcom,msm-vidc,context-bank")) ||
-	    of_property_read_u32(dev->of_node, "qcom,iommu-vmid", &vmid) ||
-	    (vmid != CVP_PT_NONPIXEL && vmid != CVP_PT_PIXEL))
+	if (of_property_read_u32(np, "qcom,iommu-vmid", &vmid))
 		return 0;
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) &&
+	    (of_device_is_compatible(np, "qcom,msm-vidc,context-bank") ||
+	     of_device_is_compatible(np, "qcom,smmu_sde_sec") ||
+	     of_device_is_compatible(np, "qcom,smmu-kgsl-cb") ||
+	     of_device_is_compatible(np, "qcom,qcedev,context-bank"))) {
+		if (vmid < MUNCH_BITSTREAM || vmid > MUNCH_NON_PIXEL)
+			return -EINVAL;
+		/* Each 4K leaf table covers 2 MiB. Allow for fragmented IOVAs. */
+		order = vmid == MUNCH_PIXEL ? 9 : 8;
+	} else if ((!of_device_is_compatible(np, "qcom,msm-cvp,context-bank") &&
+		    !of_device_is_compatible(np, "qcom,msm-vidc,context-bank")) ||
+		   (vmid != CVP_PT_NONPIXEL && vmid != CVP_PT_PIXEL)) {
+		return 0;
+	}
 	if (fmt != ARM_64_LPAE_S1 || cfg->alloc || cfg->free)
 		return -EOPNOTSUPP;
 	if (!qcom_scm_is_available())
 		return -EPROBE_DEFER;
 
-	p = kzalloc(sizeof(*p), GFP_KERNEL);
+	p = kzalloc(struct_size(p, used, BITS_TO_LONGS(BIT(order))), GFP_KERNEL);
 	if (!p)
 		return -ENOMEM;
-	p->base = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO, CVP_PT_ORDER);
+	p->order = order;
+	p->base = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO, order);
 	if (!p->base) {
 		kfree(p);
 		return -ENOMEM;
 	}
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+	dcache_clean_inval_poc((unsigned long)p->base, (unsigned long)p->base + CVP_PT_BYTES(p));
+#endif
 	perms[1].vmid = vmid;
 	p->owners = BIT_ULL(CVP_PT_HLOS);
-	ret = qcom_scm_assign_mem(virt_to_phys(p->base), CVP_PT_BYTES,
+	ret = qcom_scm_assign_mem(virt_to_phys(p->base), CVP_PT_BYTES(p),
 				   &p->owners, perms, ARRAY_SIZE(perms));
 	if (ret) {
-		free_pages((unsigned long)p->base, CVP_PT_ORDER);
+		if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK))
+			dev_err(dev, "uncertain table ownership, retaining pages\n");
+		else
+			free_pages((unsigned long)p->base, order);
 		kfree(p);
 		return dev_err_probe(dev, ret, "CVP table assignment failed\n");
 	}
 	d->cvp_pt = p;
 	cfg->alloc = cvp_pt_alloc;
 	cfg->free = cvp_pt_free;
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK))
+		dev_info(dev, "shared SMMU tables VMID=%u CB=%u\n", vmid, d->cfg.cbndx);
 	dev_dbg(dev, "CVP page tables shared read-only, VMID=%u CB=%u\n",
 		 vmid, d->cfg.cbndx);
 	return 0;

@@ -15,6 +15,9 @@ enum vmid {
 #define PERM_WRITE	0x2
 #define PERM_EXEC	0x1
 
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+#include <linux/munch_secure.h>
+#else
 /* 4.19 hyp_assign_phys() on top of qcom_scm_assign_mem() */
 static inline int hyp_assign_phys(phys_addr_t addr, u64 size, u32 *src,
 				  int src_n, int *dst, int *dst_perm, int dst_n)
@@ -53,4 +56,5 @@ static inline int hyp_assign_table(struct sg_table *t, u32 *src, int src_n,
 	}
 	return 0;
 }
+#endif
 #endif

@@ -7,6 +7,7 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_notifier_mi.h>
+#include <linux/security.h>
 
 #include "msm_kms.h"
 #include "sde_connector.h"
@@ -761,6 +762,24 @@ end:
 	return 0;
 }
 
+static bool dsi_selinux_type_exists(const char *context)
+{
+	u32 secid;
+
+	return !security_secctx_to_secid(context, strlen(context), &secid);
+}
+
+/*
+ * The system of MIUI and HyperOS wants the panel size in 0.1 mm, AOSP in mm.
+ * The loaded policy tells them apart. Before that every name is accepted,
+ * so a name that no policy has must be refused.
+ */
+static bool dsi_system_is_miui(void)
+{
+	return dsi_selinux_type_exists("u:object_r:fs_sys_miui:s0") &&
+	       !dsi_selinux_type_exists("u:object_r:munch_no_such_type:s0");
+}
+
 enum drm_connector_status dsi_conn_detect(struct drm_connector *conn,
 		bool force,
 		void *display)
@@ -786,6 +805,10 @@ enum drm_connector_status dsi_conn_detect(struct drm_connector *conn,
 	else
 		status = connector_status_connected;
 
+	if (dsi_system_is_miui()) {
+		info.width_mm *= 10;
+		info.height_mm *= 10;
+	}
 	conn->display_info.width_mm = info.width_mm;
 	conn->display_info.height_mm = info.height_mm;
 

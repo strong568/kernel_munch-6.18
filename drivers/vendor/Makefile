@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Downstream msm-4.19 drivers ported for Xiaomi munch (POCO F4)
 obj-$(CONFIG_MSM_ADSPRPC)			+= adsprpc/
+obj-$(CONFIG_MILLET)				+= millet/
 obj-$(CONFIG_MUNCH_QSEECOM)			+= qseecom/
 obj-$(CONFIG_QCOM_KGSL)				+= kgsl/
 obj-$(CONFIG_QCOM_SDE_DISPLAY)			+= qcom-sde/
@@ -27,6 +28,7 @@ obj-y						+= nfc/nq-nci/
 obj-y						+= power/qcom/ power/ti/
 obj-y						+= usbpd/
 obj-$(CONFIG_QCOM_ABL_DT_FIXUP)			+= soc/abl_dt_fixup.o
+obj-$(CONFIG_MSM_PERFORMANCE)			+= soc/msm_performance.o
 obj-$(CONFIG_MSM_RUN_QUEUE_STATS)		+= soc/rq_stats.o
 obj-$(CONFIG_MSM_BT_POWER)			+= soc/bluetooth-power.o
 obj-$(CONFIG_BTFM_SLIM)				+= soc/btfm_slim.o
@@ -34,3 +36,4 @@ obj-$(CONFIG_ASHMEM_C)				+= ashmem/ashmem-legacy.o
 obj-$(CONFIG_MUNCH_AUDIO)			+= techpack/audio/
 obj-$(CONFIG_MUNCH_CAMERA)			+= techpack/camera/
 obj-$(CONFIG_MSM_VIDC_V4L2) += video/
+obj-$(CONFIG_MUNCH_SECURE_PLAYBACK) += playback/

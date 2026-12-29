@@ -2020,6 +2020,118 @@ const struct file_operations proc_clear_refs_operations = {
 	.llseek		= noop_llseek,
 };
 
+#ifdef CONFIG_PROCESS_RECLAIM
+enum reclaim_type {
+	RECLAIM_FILE,
+	RECLAIM_ANON,
+	RECLAIM_ALL,
+};
+
+/* Cleared while user space does not want any reclaim, "end" and "start". */
+static bool reclaim_allowed = true;
+
+/* Leave the app alone once it is killed or comes back to the foreground. */
+static bool reclaim_may_continue(struct task_struct *task, short old_adj)
+{
+	short adj = READ_ONCE(task->signal->oom_score_adj);
+
+	return READ_ONCE(reclaim_allowed) && adj && adj >= old_adj &&
+	       !(READ_ONCE(task->flags) & PF_EXITING) &&
+	       !fatal_signal_pending(task) && !fatal_signal_pending(current);
+}
+
+/* Find the next mapping of @type at or above *@end. */
+static bool reclaim_next_range(struct mm_struct *mm, enum reclaim_type type,
+			       unsigned long *start, unsigned long *end)
+{
+	struct vm_area_struct *vma;
+	VMA_ITERATOR(vmi, mm, *end);
+	bool found = false;
+
+	if (mmap_read_lock_killable(mm))
+		return false;
+
+	for_each_vma(vmi, vma) {
+		if (vma->vm_flags & (VM_LOCKED | VM_PFNMAP | VM_HUGETLB))
+			continue;
+		if (type == RECLAIM_ANON && vma->vm_file)
+			continue;
+		if (type == RECLAIM_FILE && !vma->vm_file)
+			continue;
+
+		*start = vma->vm_start;
+		*end = vma->vm_end;
+		found = true;
+		break;
+	}
+	mmap_read_unlock(mm);
+
+	return found;
+}
+
+/*
+ * The per-process reclaim of msm-4.19 for HyperOS: write "file", "anon" or
+ * "all" to page out the memory of a cached app. It does the same as
+ * process_madvise(MADV_PAGEOUT) and needs the same permissions.
+ */
+static ssize_t reclaim_write(struct file *file, const char __user *buf,
+			     size_t count, loff_t *ppos)
+{
+	unsigned long start, end = 0;
+	struct task_struct *task;
+	enum reclaim_type type;
+	struct mm_struct *mm;
+	char buffer[16] = {};
+	char *cmd;
+	short adj;
+
+	if (!capable(CAP_SYS_NICE))
+		return -EPERM;
+	if (copy_from_user(buffer, buf, min(count, sizeof(buffer) - 1)))
+		return -EFAULT;
+
+	cmd = strstrip(buffer);
+	if (!strcmp(cmd, "file")) {
+		type = RECLAIM_FILE;
+	} else if (!strcmp(cmd, "anon")) {
+		type = RECLAIM_ANON;
+	} else if (!strcmp(cmd, "all")) {
+		type = RECLAIM_ALL;
+	} else if (!strcmp(cmd, "start") || !strcmp(cmd, "end")) {
+		WRITE_ONCE(reclaim_allowed, cmd[0] == 's');
+		return count;
+	} else {
+		return -EINVAL;
+	}
+
+	task = get_proc_task(file_inode(file));
+	if (!task)
+		return -ESRCH;
+
+	mm = mm_access(task, PTRACE_MODE_READ_FSCREDS);
+	if (IS_ERR_OR_NULL(mm)) {
+		put_task_struct(task);
+		return mm ? PTR_ERR(mm) : -ESRCH;
+	}
+
+	adj = READ_ONCE(task->signal->oom_score_adj);
+	while (reclaim_may_continue(task, adj) &&
+	       reclaim_next_range(mm, type, &start, &end)) {
+		do_madvise(mm, start, end - start, MADV_PAGEOUT);
+		cond_resched();
+	}
+
+	mmput(mm);
+	put_task_struct(task);
+	return count;
+}
+
+const struct file_operations proc_reclaim_operations = {
+	.write		= reclaim_write,
+	.llseek		= noop_llseek,
+};
+#endif /* CONFIG_PROCESS_RECLAIM */
+
 typedef struct {
 	u64 pme;
 } pagemap_entry_t;

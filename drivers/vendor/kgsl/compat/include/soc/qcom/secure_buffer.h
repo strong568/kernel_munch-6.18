@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Content protection (secure memory) is not offered: the hypervisor calls fail. */
 #ifndef _KGSL_SECURE_BUFFER_H
 #define _KGSL_SECURE_BUFFER_H
 #include <linux/errno.h>
@@ -16,6 +15,9 @@
 #define VMID_CP_CAMERA		0xD
 #define VMID_CP_SEC_DISPLAY	0x11
 
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+#include <linux/munch_secure.h>
+#else
 struct sg_table;
 static inline int hyp_assign_table(struct sg_table *table, u32 *source_vm_list,
 				   int source_nelems, int *dest_vmids,
@@ -29,4 +31,5 @@ static inline int hyp_assign_phys(phys_addr_t addr, u64 size, u32 *source_vm_lis
 {
 	return -EOPNOTSUPP;
 }
+#endif
 #endif

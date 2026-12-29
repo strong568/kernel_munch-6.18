@@ -6,12 +6,38 @@
 #include <linux/dma-buf.h>
 #include <linux/dma-direction.h>
 #include <linux/iommu.h>
+#include <linux/munch_secure.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include "msm_vidc.h"
 #include "msm_vidc_debug.h"
 #include "msm_vidc_resources.h"
 
+
+/* Match Kona's HAL buffer classes independently of the DT bank masks. */
+static int vidc_cp_vmid(u32 session, enum hal_buffer type)
+{
+	bool encoder = session == MSM_VIDC_ENCODER;
+
+	switch (type) {
+	case HAL_BUFFER_INPUT:
+		return encoder ? MUNCH_PIXEL : MUNCH_BITSTREAM;
+	case HAL_BUFFER_OUTPUT:
+	case HAL_BUFFER_OUTPUT2:
+		return encoder ? MUNCH_BITSTREAM : MUNCH_PIXEL;
+	case HAL_BUFFER_INTERNAL_SCRATCH:
+		return MUNCH_BITSTREAM;
+	case HAL_BUFFER_INTERNAL_SCRATCH_1:
+	case HAL_BUFFER_INTERNAL_PERSIST_1:
+		return MUNCH_NON_PIXEL;
+	case HAL_BUFFER_INTERNAL_SCRATCH_2:
+		return MUNCH_PIXEL;
+	case HAL_BUFFER_INTERNAL_PERSIST:
+		return encoder ? MUNCH_NON_PIXEL : MUNCH_BITSTREAM;
+	default:
+		return -EINVAL;
+	}
+}
 
 static int msm_dma_get_device_address(struct dma_buf *dbuf, unsigned long align,
 	dma_addr_t *iova, unsigned long *buffer_size,
@@ -39,6 +65,14 @@ static int msm_dma_get_device_address(struct dma_buf *dbuf, unsigned long align,
 				 __func__);
 			rc = -EIO;
 			goto mem_map_failed;
+		}
+
+		if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && (flags & SMEM_SECURE)) {
+			int vmid = vidc_cp_vmid(session_type, buffer_type);
+
+			if (vmid < 0 || !munch_secure_buffer(dbuf, vmid) ||
+			    !munch_secure_domain(cb->dev, vmid))
+				return -EPERM;
 		}
 
 		/* Check if the dmabuf size matches expected size */
@@ -212,6 +246,8 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
 		s_vpr_e(inst->sid, "Failed to get dma buf flags: %d\n", rc);
 		goto put;
 	}
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK))
+		smem->flags &= ~(SMEM_SECURE | SMEM_CACHED);
 	if (ion_flags & ION_FLAG_CACHED)
 		smem->flags |= SMEM_CACHED;
 
@@ -407,8 +443,24 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags,
 		return -EINVAL;
 	}
 
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && (flags & SMEM_SECURE) &&
+	    (map_kernel || size > U32_MAX - (SZ_4K - 1)))
+		return -EINVAL;
+
 	align = ALIGN(align, SZ_4K);
 	size = ALIGN(size, SZ_4K);
+
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && (flags & SMEM_SECURE)) {
+		int vmid = vidc_cp_vmid(session_type, buffer_type);
+
+		if (vmid < 0)
+			return vmid;
+		dbuf = munch_alloc_secure(size, vmid);
+		if (IS_ERR(dbuf))
+			return PTR_ERR(dbuf);
+		flags &= ~SMEM_CACHED;
+		goto map;
+	}
 
 	if (buffer_type == HAL_BUFFER_INTERNAL_PERSIST &&
 	    session_type == MSM_VIDC_ENCODER) {
@@ -430,6 +482,7 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags,
 		rc = -ENOMEM;
 		goto fail_shared_mem_alloc;
 	}
+map:
 	trace_msm_smem_buffer_dma_op_end("ALLOC", (u32)buffer_type,
 		heap_mask, size, align, flags, map_kernel);
 

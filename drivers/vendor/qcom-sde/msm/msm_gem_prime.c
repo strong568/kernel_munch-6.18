@@ -16,6 +16,7 @@
  * this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <linux/munch_secure.h>
 #include "msm_drv.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
@@ -131,14 +132,16 @@ struct drm_gem_object *msm_gem_prime_import(struct drm_device *dev,
 		goto fail_put;
 	}
 
-	/* FIXME: protected buffers require a separate context bank and VMID. */
-	if (flags & ION_FLAG_SECURE) {
+	if ((flags & ION_FLAG_SECURE) &&
+	    (!IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) ||
+	     !munch_secure_buffer(dma_buf, MUNCH_PIXEL))) {
 		ret = -EOPNOTSUPP;
 		goto fail_put;
 	}
 
 	attach_dev = kms->funcs->get_address_space_device(kms,
-						MSM_SMMU_DOMAIN_UNSECURE);
+			flags & ION_FLAG_SECURE ? MSM_SMMU_DOMAIN_SECURE :
+			MSM_SMMU_DOMAIN_UNSECURE);
 	if (!attach_dev) {
 		DRM_ERROR("aspace device not found for domain\n");
 		ret = -EINVAL;

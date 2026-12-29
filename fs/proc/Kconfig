@@ -109,6 +109,14 @@ config PROC_PAGE_MONITOR
 	  /proc/kpagecount, and /proc/kpageflags. Disabling these
 	  interfaces will reduce the size of the kernel by approximately 4kb.
 
+config PROCESS_RECLAIM
+	bool "Reclaim the memory of one process with /proc/pid/reclaim"
+	depends on PROC_PAGE_MONITOR && ADVISE_SYSCALLS && SWAP
+	help
+	  Add the /proc/pid/reclaim file of the msm-4.19 kernels. Xiaomi
+	  HyperOS writes "anon", "file" or "all" to it to compress cached
+	  apps and does not use process_madvise() for that.
+
 config PROC_CHILDREN
 	bool "Include /proc/<pid>/task/<tid>/children file"
 	depends on PROC_FS

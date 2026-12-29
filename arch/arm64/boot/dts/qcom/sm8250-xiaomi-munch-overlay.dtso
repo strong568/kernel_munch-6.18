@@ -1377,3 +1377,7 @@
 		spi-max-frequency = <19200000>;
 	};
 };
+
+#ifdef MUNCH_SECURE_PLAYBACK
+#include "munch-playback.dtsi"
+#endif

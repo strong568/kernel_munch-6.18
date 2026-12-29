@@ -3934,10 +3934,16 @@ static int set_dpb_only_buffers(struct msm_vidc_inst *inst,
 				buffer_info.num_buffers = 1;
 				buffer_info.align_device_addr =
 					binfo->smem.device_addr;
-				buffer_info.extradata_addr =
-				inst->dpb_extra_binfo->smem.device_addr;
-				buffer_info.extradata_size =
-					inst->dpb_extra_binfo->smem.size;
+				if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) &&
+				    (smem_flags & SMEM_SECURE) && !inst->dpb_extra_binfo) {
+					buffer_info.extradata_addr = 0;
+					buffer_info.extradata_size = 0;
+				} else {
+					buffer_info.extradata_addr =
+						inst->dpb_extra_binfo->smem.device_addr;
+					buffer_info.extradata_size =
+						inst->dpb_extra_binfo->smem.size;
+				}
 				rc = call_hfi_op(hdev, session_set_buffers,
 					(void *) inst->session, &buffer_info);
 				if (rc) {
@@ -4389,6 +4395,13 @@ int msm_vidc_comm_cmd(void *instance, union msm_v4l2_cmd *cmd)
 		if (rc) {
 			s_vpr_e(inst->sid,
 				"Failed pending_eos_buffers sending\n");
+			/*
+			 * A batch error does not establish which ETB was accepted.
+			 * Leave secure entries on the locked EOS list for EBD or
+			 * msm_comm_release_eos_buffers() during session teardown.
+			 */
+			if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && (smem_flags & SMEM_SECURE))
+				break;
 			list_del(&binfo->list);
 			kfree(binfo);
 			break;

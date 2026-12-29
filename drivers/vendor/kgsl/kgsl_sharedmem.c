@@ -444,6 +444,10 @@ static int kgsl_allocate_secure(struct kgsl_device *device,
 {
 	int ret;
 
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) &&
+	    (!kgsl_mmu_is_secured(&device->mmu) ||
+	     !MMU_FEATURE(&device->mmu, KGSL_MMU_HYP_SECURE_ALLOC)))
+		return -EOPNOTSUPP;
 	if (MMU_FEATURE(&device->mmu, KGSL_MMU_HYP_SECURE_ALLOC))
 		ret = kgsl_sharedmem_page_alloc_user(device, memdesc, size);
 	else
@@ -648,6 +652,9 @@ static int kgsl_page_alloc_map_kernel(struct kgsl_memdesc *memdesc)
 {
 	int ret = 0;
 
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && kgsl_memdesc_is_secured(memdesc))
+		return -EPERM;
+
 	/* Sanity check - don't map more than we could possibly chew */
 	if (memdesc->size > ULONG_MAX)
 		return -ENOMEM;
@@ -758,6 +765,9 @@ int kgsl_cache_range_op(struct kgsl_memdesc *memdesc, uint64_t offset,
 {
 	struct sg_table *sgt = NULL;
 	struct sg_page_iter sg_iter;
+
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && kgsl_memdesc_is_secured(memdesc))
+		return -EPERM;
 
 	if (size == 0 || size > UINT_MAX)
 		return -EINVAL;
@@ -1178,7 +1188,10 @@ void kgsl_free_secure_page(struct page *page)
 	sg_init_table(&sgl, 1);
 	sg_set_page(&sgl, page, PAGE_SIZE, 0);
 
-	kgsl_unlock_sgt(&sgt);
+	if (kgsl_unlock_sgt(&sgt) && IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK)) {
+		pr_err("kgsl: retaining secure guard page after reclaim failure\n");
+		return;
+	}
 	__free_page(page);
 }
 

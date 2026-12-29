@@ -6,6 +6,7 @@
 
 #include <linux/compat.h>
 #include <linux/iommu.h>
+#include <linux/munch_secure.h>
 #include <linux/pm_runtime.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
@@ -181,7 +182,8 @@ int kgsl_iommu_map_global_secure_pt_entry(struct kgsl_device *device,
 
 		ret = kgsl_mmu_map(pagetable, entry);
 		if (ret == 0)
-			secure_global_size += entry->size;
+			secure_global_size += IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) ?
+				kgsl_memdesc_footprint(entry) : entry->size;
 	}
 	return ret;
 }
@@ -455,6 +457,10 @@ static size_t kgsl_pt_unmap(struct kgsl_iommu_pt *pt, unsigned long iova, size_t
 	struct io_pgtable_ops *ops = pt->pgtbl_ops;
 	size_t total = 0;
 
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) &&
+	    pt->ctx->id == KGSL_IOMMU_CONTEXT_SECURE)
+		return iommu_unmap(pt->ctx->base_domain, iova, size);
+
 	while (size) {
 		size_t pgsize, count;
 		ssize_t unmapped;
@@ -480,6 +486,10 @@ static int kgsl_pt_map(struct kgsl_iommu_pt *pt, unsigned long iova,
 {
 	struct io_pgtable_ops *ops = pt->pgtbl_ops;
 	unsigned long start = iova;
+
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) &&
+	    pt->ctx->id == KGSL_IOMMU_CONTEXT_SECURE)
+		return (iommu_map)(pt->ctx->base_domain, iova, paddr, size, prot, GFP_KERNEL);
 
 	while (size) {
 		size_t pgsize, count, mapped = 0;
@@ -552,7 +562,16 @@ static int kgsl_ctx_smmu_init(struct kgsl_iommu_context *ctx)
 		return ret;
 	}
 
-	iommu_set_fault_handler(domain, kgsl_iommu_fault_handler, ctx);
+	/* SID 2 has one fixed bank. Leave secure fault reporting to arm-smmu. */
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && ctx->id == KGSL_IOMMU_CONTEXT_SECURE) {
+		if (!munch_secure_domain(ctx->dev, MUNCH_PIXEL)) {
+			iommu_detach_device(domain, ctx->dev);
+			iommu_domain_free(domain);
+			return -EPERM;
+		}
+	} else {
+		iommu_set_fault_handler(domain, kgsl_iommu_fault_handler, ctx);
+	}
 	ctx->base_domain = domain;
 	return 0;
 }
@@ -566,6 +585,12 @@ static int kgsl_pt_create(struct kgsl_iommu_context *ctx, struct kgsl_iommu_pt *
 	ret = kgsl_ctx_smmu_init(ctx);
 	if (ret)
 		return ret;
+
+	/* Only the user SID supports adreno-smmu's per-process TTBR switch. */
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && ctx->id == KGSL_IOMMU_CONTEXT_SECURE) {
+		pt->ctx = ctx;
+		return 0;
+	}
 
 	if (!priv->cookie || !priv->get_ttbr1_cfg)
 		return -ENODEV;
@@ -615,6 +640,13 @@ static int kgsl_pt_create(struct kgsl_iommu_context *ctx, struct kgsl_iommu_pt *
 static void kgsl_pt_free(struct kgsl_iommu_pt *pt)
 {
 	struct kgsl_iommu_context *ctx = pt->ctx;
+
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && ctx->id == KGSL_IOMMU_CONTEXT_SECURE) {
+		iommu_detach_device(ctx->base_domain, ctx->dev);
+		iommu_domain_free(ctx->base_domain);
+		ctx->base_domain = NULL;
+		return;
+	}
 
 	if (!pt->pgtbl_ops)
 		return;
@@ -1335,7 +1367,8 @@ static void kgsl_iommu_destroy_pagetable(struct kgsl_pagetable *pt)
 			mmu->globalpt_mapped = false;
 	}
 
-	if (iommu_pt->pgtbl_ops) {
+	if (iommu_pt->pgtbl_ops ||
+	    (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && pt->name == KGSL_MMU_SECURE_PT)) {
 		trace_kgsl_pagetable_destroy(iommu_pt->ttbr0, pt->name);
 
 		_detach_pt(iommu_pt, ctx);
@@ -1472,10 +1505,42 @@ static int _init_global_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	return 0;
 }
 
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+/* The caller holds the bound GPU's device lock. */
+bool munch_gpu_ready(struct device *dev)
+{
+	struct kgsl_device *device = dev_get_drvdata(dev);
+	struct kgsl_iommu_context *ctx;
+
+	if (!device || !kgsl_mmu_is_secured(&device->mmu))
+		return false;
+	ctx = &KGSL_IOMMU_PRIV(device)->ctx[KGSL_IOMMU_CONTEXT_SECURE];
+	return ctx->base_domain && iommu_get_domain_for_dev(ctx->dev) == ctx->base_domain &&
+	       munch_secure_domain(ctx->dev, MUNCH_PIXEL);
+}
+#endif
+
 static int _init_secure_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 {
-	/* FIXME: secure (content protection) memory is not offered: no hypervisor assign */
-	return -EOPNOTSUPP;
+	struct kgsl_iommu_context *ctx = &_IOMMU_PRIV(mmu)->ctx[KGSL_IOMMU_CONTEXT_SECURE];
+	struct kgsl_iommu_pt *secure;
+
+	if (!IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) ||
+	    !MMU_FEATURE(mmu, KGSL_MMU_HYP_SECURE_ALLOC))
+		return -EOPNOTSUPP;
+	secure = _alloc_pt(ctx, mmu, pt);
+	if (IS_ERR(secure))
+		return PTR_ERR(secure);
+
+	/* Allocate once before concurrent imports can map a guard region. */
+	kgsl_secure_guard_page = kgsl_alloc_secure_page();
+	if (!kgsl_secure_guard_page) {
+		_free_pt(ctx, pt);
+		return -ENOMEM;
+	}
+	secure_global_size = 0;
+	dev_info(ctx->dev, "KGSL protected bank ready\n");
+	return 0;
 }
 
 static int _init_per_process_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
@@ -1667,6 +1732,12 @@ static int kgsl_iommu_init(struct kgsl_mmu *mmu)
 	} else if (mmu->securepagetable == NULL) {
 		status = -ENOMEM;
 	}
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && status) {
+		/* Leave the working user context intact. QCE requires both. */
+		dev_err(device->dev, "KGSL protected bank unavailable: %d\n", status);
+		mmu->secured = false;
+		return 0;
+	}
 
 done:
 	if (status)
@@ -1708,8 +1779,17 @@ static int _setup_user_context(struct kgsl_mmu *mmu)
 
 static int _setup_secure_context(struct kgsl_mmu *mmu)
 {
-	/* FIXME: secure (content protection) memory is not offered */
-	return 0;
+	struct kgsl_iommu_context *ctx = &_IOMMU_PRIV(mmu)->ctx[KGSL_IOMMU_CONTEXT_SECURE];
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) || !mmu->secured)
+		return 0;
+	if (!mmu->securepagetable || !munch_secure_domain(ctx->dev, MUNCH_PIXEL))
+		return -ENODEV;
+	ret = _attach_pt(mmu->securepagetable->priv, ctx);
+	if (!ret)
+		ctx->default_pt = mmu->securepagetable;
+	return ret;
 }
 
 static int kgsl_iommu_set_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt);
@@ -1878,6 +1958,10 @@ kgsl_iommu_map(struct kgsl_pagetable *pt,
 	unsigned int flags = _get_protection_flags(pt, memdesc);
 	struct sg_table *sgt = NULL;
 
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) &&
+	    (pt->name == KGSL_MMU_SECURE_PT) != kgsl_memdesc_is_secured(memdesc))
+		return -EPERM;
+
 	/*
 	 * For paged memory allocated through kgsl, memdesc->pages is not NULL.
 	 * Allocate sgt here just for its map operation. Contiguous memory
@@ -2022,6 +2106,10 @@ static int kgsl_iommu_map_offset(struct kgsl_pagetable *pt,
 	if (!(feature_flag & KGSL_SPARSE_BIND_MULTIPLE_TO_PHYS) &&
 			size + physoffset > kgsl_memdesc_footprint(memdesc))
 		return -EINVAL;
+
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) &&
+	    (pt->name == KGSL_MMU_SECURE_PT) != kgsl_memdesc_is_secured(memdesc))
+		return -EPERM;
 
 	/*
 	 * For paged memory allocated through kgsl, memdesc->pages is not NULL.
@@ -2602,8 +2690,14 @@ static int _kgsl_iommu_cb_probe(struct kgsl_device *device,
 		return 0;
 	}
 
-	if (ctx->id == KGSL_IOMMU_CONTEXT_SECURE)
-		device->mmu.secured = true;
+	if (ctx->id == KGSL_IOMMU_CONTEXT_SECURE) {
+		if (!IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK))
+			return 0;
+		if (!pdev) {
+			dev_err(device->dev, "KGSL protected device missing\n");
+			return 0;
+		}
+	}
 
 	ctx->kgsldev = device;
 
@@ -2620,7 +2714,18 @@ static int _kgsl_iommu_cb_probe(struct kgsl_device *device,
 	/* adreno-smmu fills this in when the context bank is set up for the device */
 	dev_set_drvdata(ctx->dev, &ctx->smmu_priv);
 
-	of_dma_configure(ctx->dev, node, true);
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && ctx->id == KGSL_IOMMU_CONTEXT_SECURE) {
+		int ret = of_dma_configure(ctx->dev, node, true);
+
+		if (ret || !munch_secure_domain(ctx->dev, MUNCH_PIXEL)) {
+			dev_err(ctx->dev, "KGSL protected DMA configuration failed: %d\n",
+				ret ?: -ENODEV);
+			return 0;
+		}
+		device->mmu.secured = true;
+	} else {
+		of_dma_configure(ctx->dev, node, true);
+	}
 	return 0;
 }
 

@@ -10,6 +10,27 @@ config MSM_ADSPRPC
 	  Downstream /dev/adsprpc-smd driver ported from msm-4.19.
 
 
+config MUNCH_SECURE_PLAYBACK
+	bool "Protected video playback on Xiaomi munch"
+	depends on MUNCH_QSEECOM && ARM_SMMU=y && ARM_SMMU_QCOM=y && ARM64_4K_PAGES
+	depends on MSM_VIDC_V4L2=y && QCOM_SDE_DISPLAY=y && QCOM_KGSL_IOMMU
+	depends on QCOM_KGSL=y && !QCOM_KGSL_USE_SHMEM && CRYPTO_DEV_QCE=n
+	default n
+	help
+	  Enable Kona protected ION, translation tables, video, display,
+	  GPU and the OEMCrypto QCE mapping interface together. The QCE
+	  device requires the matching munch overlay and active secure
+	  banks for all consumers. Leave disabled on other boards.
+
+config MILLET
+	bool "Reports about frozen apps for Xiaomi HyperOS"
+	depends on NET && INET && IPV6=y && NETFILTER && CGROUPS && FREEZER
+	depends on ANDROID_BINDER_IPC && ANDROID_VENDOR_HOOKS
+	help
+	  HyperOS freezes cached apps and expects the kernel to report binder
+	  calls, fatal signals and TCP packets for them over netlink, so that
+	  it can thaw them in time. Does nothing on other ROMs.
+
 config MUNCH_QSEECOM
 	bool "Munch legacy ION and QSEECOM"
 	depends on ARM64 && QCOM_SCM=y && DMABUF_HEAPS_SYSTEM=y && DMABUF_HEAPS_CMA=y
@@ -146,6 +167,14 @@ config LEDS_QPNP_FLASH_V2
 	help
 	  The downstream flash LED driver. The camera stack drives it through
 	  LED triggers, user space through /sys/class/leds/led:*.
+
+config MSM_PERFORMANCE
+	bool "CPU frequency requests of the Qualcomm perf HAL"
+	depends on CPU_FREQ
+	help
+	  Provide cpu_min_freq and cpu_max_freq of the msm_performance module
+	  from msm-4.19. The vendor perf HAL uses them to raise the speed for
+	  a short time, for example while an app starts.
 
 config MSM_RUN_QUEUE_STATS
 	bool "rq-stats/def_timer_ms in sysfs (msm-4.19 ABI)"

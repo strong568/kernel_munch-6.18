@@ -13,6 +13,7 @@
 #include <linux/ion.h>
 #include <linux/mman.h>
 #include <linux/module.h>
+#include <linux/munch_secure.h>
 #include <linux/msm-bus.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
@@ -303,9 +304,14 @@ static void kgsl_destroy_ion(struct kgsl_memdesc *memdesc)
 
 	if (meta != NULL) {
 		remove_dmabuf_list(meta);
-		dma_buf_unmap_attachment(meta->attach, meta->table,
-			DMA_BIDIRECTIONAL);
-		dma_buf_detach(meta->dmabuf, meta->attach);
+		if (meta->attach) {
+			dma_buf_unmap_attachment(meta->attach, meta->table,
+						 DMA_BIDIRECTIONAL);
+			dma_buf_detach(meta->dmabuf, meta->attach);
+		} else {
+			sg_free_table(meta->table);
+			kfree(meta->table);
+		}
 		dma_buf_put(meta->dmabuf);
 		kfree(meta);
 	}
@@ -2935,6 +2941,30 @@ static int kgsl_setup_dma_buf(struct kgsl_device *device,
 	meta = kzalloc(sizeof(*meta), GFP_KERNEL);
 	if (!meta)
 		return -ENOMEM;
+
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) &&
+	    kgsl_memdesc_is_secured(&entry->memdesc)) {
+		struct kgsl_iommu *iommu = KGSL_IOMMU_PRIV(device);
+		struct device *gpu = iommu->ctx[KGSL_IOMMU_CONTEXT_SECURE].dev;
+
+		sg_table = munch_pixel_sg(dmabuf, gpu);
+		if (IS_ERR(sg_table)) {
+			ret = PTR_ERR(sg_table);
+			goto out;
+		}
+		meta->dmabuf = dmabuf;
+		meta->table = sg_table;
+		meta->entry = entry;
+		entry->priv_data = meta;
+		entry->memdesc.pagetable = device->mmu.securepagetable;
+		entry->memdesc.ops = &kgsl_dmabuf_ops;
+		entry->memdesc.flags &= ~((u64)KGSL_MEMFLAGS_USE_CPU_MAP);
+		entry->memdesc.flags |= KGSL_MEMFLAGS_USERMEM_ION;
+		entry->memdesc.sgt = sg_table;
+		entry->memdesc.size = dmabuf->size;
+		add_dmabuf_list(meta);
+		return 0;
+	}
 
 	attach = dma_buf_attach(dmabuf, device->dev);
 

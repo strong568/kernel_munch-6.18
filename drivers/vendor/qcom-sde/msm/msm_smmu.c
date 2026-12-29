@@ -25,6 +25,7 @@
 
 #include <soc/qcom/secure_buffer.h>
 
+#include <linux/munch_secure.h>
 #include "msm_drv.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
@@ -402,12 +403,19 @@ static int msm_smmu_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "iommu get domain for dev failed\n");
 		return -EINVAL;
 	}
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && domain->secure &&
+	    (!munch_secure_domain(client->dev, MUNCH_PIXEL) ||
+	     dma_set_mask_and_coherent(client->dev, DMA_BIT_MASK(32))))
+		return -ENODEV;
 	client->secure = domain->secure;
 	client->domain_attached = true;
 
 	if (!client->dev->dma_parms)
 		client->dev->dma_parms = devm_kzalloc(client->dev,
 				sizeof(*client->dev->dma_parms), GFP_KERNEL);
+	if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && domain->secure &&
+	    !client->dev->dma_parms)
+		return -ENOMEM;
 	dma_set_max_seg_size(client->dev, DMA_BIT_MASK(32));
 	dma_set_seg_boundary(client->dev, (unsigned long)DMA_BIT_MASK(64));
 

@@ -30,6 +30,7 @@
 struct cma_heap {
 	struct dma_heap *heap;
 	struct cma *cma;
+	bool uncached;
 };
 
 struct cma_heap_buffer {
@@ -188,6 +189,9 @@ static int cma_heap_mmap(struct dma_buf *dmabuf, struct vm_area_struct *vma)
 	if ((vma->vm_flags & (VM_SHARED | VM_MAYSHARE)) == 0)
 		return -EINVAL;
 
+	if (buffer->heap->uncached)
+		vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+
 	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 
 	vma->vm_ops = &dma_heap_vm_ops;
@@ -198,9 +202,12 @@ static int cma_heap_mmap(struct dma_buf *dmabuf, struct vm_area_struct *vma)
 
 static void *cma_heap_do_vmap(struct cma_heap_buffer *buffer)
 {
+	pgprot_t prot = PAGE_KERNEL;
 	void *vaddr;
 
-	vaddr = vmap(buffer->pages, buffer->pagecount, VM_MAP, PAGE_KERNEL);
+	if (buffer->heap->uncached)
+		prot = pgprot_writecombine(prot);
+	vaddr = vmap(buffer->pages, buffer->pagecount, VM_MAP, prot);
 	if (!vaddr)
 		return ERR_PTR(-ENOMEM);
 
@@ -332,6 +339,12 @@ static struct dma_buf *cma_heap_allocate(struct dma_heap *heap,
 		memset(page_address(cma_pages), 0, size);
 	}
 
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+	/* Publish the zeroes written via the cached linear map before WC access. */
+	if (cma_heap->uncached)
+		arch_dma_prep_coherent(cma_pages, size);
+#endif
+
 	buffer->pages = kmalloc_array(pagecount, sizeof(*buffer->pages), GFP_KERNEL);
 	if (!buffer->pages) {
 		ret = -ENOMEM;
@@ -381,6 +394,9 @@ static int __init __add_cma_heap(struct cma *cma, const char *name)
 	if (!cma_heap)
 		return -ENOMEM;
 	cma_heap->cma = cma;
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+	cma_heap->uncached = !strcmp(name, "qsecom-uncached");
+#endif
 
 	exp_info.name = name;
 	exp_info.ops = &cma_heap_ops;
@@ -402,6 +418,15 @@ static int __init add_munch_heap(struct cma *area, void *unused)
 {
 	const char *name = cma_get_name(area);
 
+#ifdef CONFIG_MUNCH_SECURE_PLAYBACK
+	/* Both variants allocate from the same reserved CMA area. */
+	if (!strcmp(name, "qsecom")) {
+		int ret = __add_cma_heap(area, "qsecom-uncached");
+
+		if (ret)
+			return ret;
+	}
+#endif
 	if (!strcmp(name, "sdsp_region"))
 		return __add_cma_heap(area, "adsp");
 	if (!strcmp(name, "qsecom") || !strcmp(name, "qsecom_ta") ||

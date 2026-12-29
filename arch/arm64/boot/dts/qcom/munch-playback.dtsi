@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Kona video protection clients. Venus already describes all three banks. */
+&{/} {
+	reserved-memory {
+		sde_sec_iova: sde-secure-iova {
+			iommu-addresses = <&smmu_sde_sec 0 0 0 0x20000>;
+		};
+	};
+};
+
+&munch_sde {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	smmu_sde_sec: qcom,smmu_sde_sec_cb {
+		compatible = "qcom,smmu_sde_sec";
+		iommus = <&apps_smmu 0x821 0x400>;
+		memory-region = <&sde_sec_iova>;
+		qcom,iommu-vmid = <10>;
+	};
+};
+
+&kgsl_msm_iommu {
+	qcom,hyp_secure_alloc;
+
+	gfx3d_secure: gfx3d_secure {
+		compatible = "qcom,smmu-kgsl-cb";
+		label = "gfx3d_secure";
+		iommus = <&adreno_smmu 0x2 0x400>;
+		qcom,iommu-vmid = <10>;
+	};
+};
+
+/* The mapping driver never programs the engine or BAM. */
+&crypto { status = "disabled"; };
+&cryptobam { status = "disabled"; };
+
+&soc {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	qcedev@1de0000 {
+		compatible = "qcom,munch-qcedev";
+		reg = <0 0x1de0000 0 0x20000>, <0 0x1dc4000 0 0x24000>;
+		reg-names = "crypto-base", "crypto-bam-base";
+		qcom,playback-gpu = <&msm_gpu>;
+		qcom,conflicts = <&crypto &cryptobam>;
+		qcom,playback-banks = <&vidc_secure_bitstream_cb &vidc_secure_pixel_cb
+				       &vidc_secure_non_pixel_cb &smmu_sde_sec>;
+
+		qcom,qce-banks = <&qce_ns &qce_sec>;
+	};
+
+	qce_ns: qce-ns-context {
+		compatible = "qcom,qcedev,context-bank";
+		iommus = <&apps_smmu 0x592 0>, <&apps_smmu 0x598 0>,
+			 <&apps_smmu 0x599 0>, <&apps_smmu 0x59f 0>;
+	};
+
+	qce_sec: qce-secure-context {
+		compatible = "qcom,qcedev,context-bank";
+		iommus = <&apps_smmu 0x593 0>, <&apps_smmu 0x59c 0>,
+			 <&apps_smmu 0x59d 0>, <&apps_smmu 0x59e 0>;
+		qcom,iommu-vmid = <9>;
+		qcom,secure-context-bank;
+	};
+};

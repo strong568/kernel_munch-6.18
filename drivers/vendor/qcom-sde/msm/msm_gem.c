@@ -22,6 +22,7 @@
 #include <linux/pfn.h>
 #include <linux/msm_ion.h>
 
+#include <linux/munch_secure.h>
 #include "msm_drv.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
@@ -29,6 +30,12 @@
 
 static void msm_gem_vunmap_locked(struct drm_gem_object *obj);
 
+
+static bool msm_cp_pixel(struct drm_gem_object *obj)
+{
+	return IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK) && !IS_ERR_OR_NULL(obj->import_attach) &&
+	       munch_secure_buffer(obj->import_attach->dmabuf, MUNCH_PIXEL);
+}
 
 static dma_addr_t physaddr(struct drm_gem_object *obj)
 {
@@ -181,7 +188,7 @@ void msm_gem_sync(struct drm_gem_object *obj)
 	struct msm_gem_object *msm_obj;
 	struct device *aspace_dev;
 
-	if (!obj)
+	if (!obj || msm_cp_pixel(obj))
 		return;
 
 	msm_obj = to_msm_bo(obj);
@@ -200,6 +207,9 @@ int msm_gem_mmap_obj(struct drm_gem_object *obj,
 		struct vm_area_struct *vma)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+
+	if (msm_cp_pixel(obj))
+		return -EPERM;
 
 	/* drm_gem_mmap_obj() leaves the flags to this callback */
 	vm_flags_mod(vma, VM_IO | VM_MIXEDMAP | VM_DONTEXPAND | VM_DONTDUMP,
@@ -249,6 +259,9 @@ vm_fault_t msm_gem_fault(struct vm_fault *vmf)
 	pgoff_t pgoff;
 	int err;
 	vm_fault_t ret;
+
+	if (msm_cp_pixel(obj))
+		return VM_FAULT_SIGBUS;
 
 	/*
 	 * vm_ops.open/drm_gem_mmap_obj and close get and put
@@ -324,6 +337,9 @@ dma_addr_t msm_gem_get_dma_addr(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 	struct sg_table *sgt;
+
+	if (msm_cp_pixel(obj))
+		return 0;
 
 	if (!msm_obj->sgt) {
 		sgt = dma_buf_map_attachment_unlocked(obj->import_attach,
@@ -430,6 +446,23 @@ int msm_gem_get_iova(struct drm_gem_object *obj,
 		bool reattach = false;
 
 		dev = msm_gem_get_aspace_device(aspace);
+		if (IS_ENABLED(CONFIG_MUNCH_SECURE_PLAYBACK)) {
+			bool secure = dev && munch_secure_domain(dev, MUNCH_PIXEL);
+
+			/* Never reattach CP pages to a different translation bank. */
+			if (secure != msm_cp_pixel(obj) ||
+			    (secure && dev != obj->import_attach->dev)) {
+				ret = -EPERM;
+				goto unlock;
+			}
+			if (secure && msm_obj->obj_dirty) {
+				if (msm_obj->sgt)
+					dma_buf_unmap_attachment_unlocked(obj->import_attach,
+						msm_obj->sgt, DMA_BIDIRECTIONAL);
+				msm_obj->sgt = NULL;
+				msm_obj->obj_dirty = false;
+			}
+		}
 		if ((dev && obj->import_attach) &&
 				((dev != obj->import_attach->dev) ||
 				msm_obj->obj_dirty)) {
@@ -623,6 +656,9 @@ static void *get_vaddr(struct drm_gem_object *obj, unsigned madv)
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 	int ret = 0;
 
+	if (msm_cp_pixel(obj))
+		return ERR_PTR(-EPERM);
+
 	mutex_lock(&msm_obj->lock);
 
 	if (WARN_ON(msm_obj->madv > madv)) {
@@ -801,6 +837,9 @@ int msm_gem_cpu_prep(struct drm_gem_object *obj, uint32_t op, ktime_t *timeout)
 		op & MSM_PREP_NOSYNC ? 0 : timeout_to_jiffies(timeout);
 	long ret;
 
+	if (msm_cp_pixel(obj))
+		return -EPERM;
+
 	ret = dma_resv_wait_timeout(msm_obj->resv, dma_resv_usage_rw(write),
 						  true,  remain);
 	if (ret == 0)
@@ -815,6 +854,9 @@ int msm_gem_cpu_prep(struct drm_gem_object *obj, uint32_t op, ktime_t *timeout)
 
 int msm_gem_cpu_fini(struct drm_gem_object *obj)
 {
+	if (msm_cp_pixel(obj))
+		return -EPERM;
+
 	/* TODO cache maintenance */
 	return 0;
 }
