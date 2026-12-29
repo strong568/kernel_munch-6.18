@@ -1779,10 +1779,10 @@ static unsigned int uclamp_assist_cap(struct task_group *tg)
 	const char *name;
 	int i;
 
-	if (!css->kn)
+	if (!css->cgroup || !css->cgroup->kn)
 		return 0;
 
-	name = css->kn->name;
+	name = css->cgroup->kn->name;
 	for (i = 0; i < ARRAY_SIZE(uclamp_assist_caps); i++) {
 		if (!strcmp(name, uclamp_assist_caps[i].name))
 			return uclamp_assist_caps[i].cap_pct *
