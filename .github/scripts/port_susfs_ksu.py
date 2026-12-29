@@ -1138,6 +1138,20 @@ def fix_dispatch_c(ksu_dir: Path):
         print(f"[SUSFS-KSU-PORT] WARNING: could not resolve {p}")
 
 
+def fix_sepolicy_c(ksu_dir: Path):
+    """SuSFS patch inserts susfs_add_sus_type(type_name, type->value)
+    into sepolicy.c where those variables are out of scope on the
+    rewritten selinux_hide tree (runs #60/#61). Drop the call."""
+    p = ksu_dir / "selinux" / "sepolicy.c"
+    if not p.is_file():
+        return
+    s = p.read_text(encoding="utf-8", errors="ignore")
+    new = re.sub(r"^[ \t]*susfs_add_sus_type\(type_name, type->value\);\s*\n", "", s, flags=re.M)
+    if new != s:
+        p.write_text(new, encoding="utf-8")
+        print("[AUTO-FIX] Removed misplaced susfs_add_sus_type() from sepolicy.c")
+
+
 def fix_selinux_rules_c(ksu_dir: Path):
     """In-tree KernelSU: the SuSFS patch drops the latest_granting /
     original-types bookkeeping from apply_kernelsu_rules() and
@@ -1293,6 +1307,7 @@ def main():
         fix_kernel_umount_c(ksu_dir)
         fix_dispatch_c(ksu_dir)
         fix_selinux_rules_c(ksu_dir)
+        fix_sepolicy_c(ksu_dir)
 
         rejs = sorted(ksu_dir.rglob("*.rej"))
         if rejs:
