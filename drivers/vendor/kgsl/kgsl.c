@@ -5295,6 +5295,7 @@ void kgsl_device_platform_remove(struct kgsl_device *device)
 
 	kgsl_pwrctrl_uninit_sysfs(device);
 
+	cancel_work_sync(&device->pwrctrl.pm_qos_ws);
 	irq_latency_qos_clear(&device->pwrctrl.pm_qos_req_dma);
 
 	idr_destroy(&device->context_idr);

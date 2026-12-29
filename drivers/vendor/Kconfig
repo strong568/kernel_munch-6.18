@@ -112,6 +112,22 @@ if POWER_SUPPLY
 source "drivers/vendor/power/qcom/Kconfig"
 endif
 
+config QTI_BCL_PMIC5
+	bool "Qualcomm PMIC5 battery current limiter sensors"
+	depends on THERMAL_OF && MFD_SPMI_PMIC
+	help
+	  Expose PM8150B battery current and voltage, PM8150L rail voltage
+	  and both PMICs' BCL interrupt levels as thermal zones. Voltage
+	  is reported in negative mV so that a drop crosses a rising trip.
+
+config MUNCH_BCL_GPU
+	bool "Limit KGSL on PM8150B BCL events on Xiaomi munch"
+	depends on QTI_BCL_PMIC5 && QCOM_KGSL=y && DEVFREQ_THERMAL=y
+	help
+	  Add the stock GPU cooling maps to the munch DT overlay. Leave
+	  disabled for monitoring only. Rebuild the overlay after changing
+	  this option.
+
 config LEDS_QPNP_FLASH_V2
 	bool "PM8150L flash and torch LEDs (msm-4.19 ABI for the camera)"
 	depends on LEDS_CLASS && LEDS_TRIGGERS && QPNP_SMB5_MUNCH

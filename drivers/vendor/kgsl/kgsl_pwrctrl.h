@@ -140,6 +140,8 @@ struct gpu_cx_ipeak_client {
  * @irq_name - resource name for the IRQ
  * @clk_stats - structure of clock statistics
  * @pm_qos_req_dma - the power management quality of service structure
+ * @pm_qos_ws - work struct that applies @pm_qos_latency
+ * @pm_qos_latency - wanted CPU latency in microseconds, negative for no limit
  * @pm_qos_active_latency - allowed CPU latency in microseconds when active
  * @pm_qos_cpu_mask_latency - allowed CPU mask latency in microseconds
  * @input_disable - To disable GPU wakeup on touch input event
@@ -196,6 +198,8 @@ struct kgsl_pwrctrl {
 	const char *irq_name;
 	struct kgsl_clk_stats clk_stats;
 	struct irq_latency_qos pm_qos_req_dma;
+	struct work_struct pm_qos_ws;
+	int pm_qos_latency;
 	unsigned int pm_qos_active_latency;
 	unsigned int pm_qos_cpu_mask_latency;
 	unsigned int pm_qos_wakeup_latency;
@@ -260,6 +264,7 @@ kgsl_pwrctrl_active_freq(struct kgsl_pwrctrl *pwr)
 	return pwr->pwrlevels[pwr->active_pwrlevel].gpu_freq;
 }
 
+void kgsl_pwrctrl_irq_latency(struct kgsl_device *device, int latency_us);
 int __must_check kgsl_active_count_get(struct kgsl_device *device);
 void kgsl_active_count_put(struct kgsl_device *device);
 int kgsl_active_count_wait(struct kgsl_device *device, int count);

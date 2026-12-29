@@ -367,3 +367,11 @@ endif
 ifeq ($(CONFIG_MSM_CVP_V4L2),y)
 $(obj)/sm8250-xiaomi-munch-overlay.dtbo: private dtc_cpp_flags += -DMUNCH_CVP
 endif
+
+ifeq ($(CONFIG_MUNCH_SECURE_PLAYBACK),y)
+$(obj)/sm8250-xiaomi-munch-overlay.dtbo: private dtc_cpp_flags += -DMUNCH_SECURE_PLAYBACK
+endif
+
+ifeq ($(CONFIG_MUNCH_BCL_GPU),y)
+$(obj)/sm8250-xiaomi-munch-overlay.dtbo: private dtc_cpp_flags += -DMUNCH_BCL_GPU
+endif
