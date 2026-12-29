@@ -1138,6 +1138,48 @@ def fix_dispatch_c(ksu_dir: Path):
         print(f"[SUSFS-KSU-PORT] WARNING: could not resolve {p}")
 
 
+def fix_selinux_rules_c(ksu_dir: Path):
+    """In-tree KernelSU: the SuSFS patch drops the latest_granting /
+    original-types bookkeeping from apply_kernelsu_rules() and
+    handle_sepolicy() (the rewritten selinux_hide no longer uses it),
+    but the hunk rejects when the ksu_set_original_types() argument
+    differs (backup_sepolicy ternary vs &old_pol->policydb). Remove
+    both blocks and normalize reset_avc_cache() to the patch's
+    no-argument form."""
+    p = ksu_dir / "selinux" / "rules.c"
+    rej = p.with_suffix(".c.rej")
+    if not p.is_file() or not rej.is_file():
+        return
+    s = p.read_text(encoding="utf-8", errors="ignore")
+    new = re.sub(
+        r"^[ \t]*pol->latest_granting\s*=\s*old_pol->latest_granting\s*\+\s*1;\s*\n"
+        r"[ \t]*if\s*\(\s*!ksu_(?:set|advance)_original_types\([^)]*\)\)\s*\n"
+        r"[ \t]*pr_warn\([^)]*\);\s*\n"
+        r"(?:[ \t]*\n)?",
+        "",
+        s,
+        flags=re.MULTILINE,
+    )
+    if "static void reset_avc_cache(u32 seqno)" in new:
+        new = new.replace(
+            "static void reset_avc_cache(u32 seqno)",
+            "static void reset_avc_cache(void)",
+        )
+        # Body of reset_avc_cache(): seqno is gone, pass 0 like the patch.
+        new = re.sub(
+            r"\b(avc_ss_reset|selnl_notify_policyload|selinux_status_update_policyload)\(([^)]*?)\bseqno\b",
+            r"\g<1>(\g<2>0",
+            new,
+        )
+    new = re.sub(r"\breset_avc_cache\(pol->latest_granting\);", "reset_avc_cache();", new)
+    if "ksu_set_original_types" not in new and "ksu_advance_original_types" not in new:
+        p.write_text(new, encoding="utf-8")
+        rej.unlink()
+        print(f"[SUSFS-KSU-PORT] Resolved {p} (dropped latest_granting bookkeeping)")
+    else:
+        print(f"[SUSFS-KSU-PORT] WARNING: could not resolve {p}")
+
+
 def fix_abi_compat(ksu_dir: Path, kernel_dir: Path):
     susfs_c = kernel_dir / "fs" / "susfs.c"
     if not susfs_c.is_file():
@@ -1250,6 +1292,7 @@ def main():
         fix_module_blacklist_c(ksu_dir)
         fix_kernel_umount_c(ksu_dir)
         fix_dispatch_c(ksu_dir)
+        fix_selinux_rules_c(ksu_dir)
 
         rejs = sorted(ksu_dir.rglob("*.rej"))
         if rejs:
