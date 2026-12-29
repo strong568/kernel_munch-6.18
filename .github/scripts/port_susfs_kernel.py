@@ -462,6 +462,22 @@ if ns_p.exists():
         ns_changed = True
         print("[AUTO-FIX] Moved VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT check inside mnt_add_count()")
 
+    # 7a2. Same snippet landed before the signature entirely (munch branch)
+    ns2, n_mac2 = re.subn(
+        r'(#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n'
+        r'\tif \(unlikely\(mnt->mnt\.mnt_flags & VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT\)\)\n'
+        r'\t\treturn;\n'
+        r'#endif[^\n]*\n)'
+        r'(static inline void mnt_add_count\(struct mount \*mnt, int n\)\n\{\n)',
+        r'\2\1',
+        ns,
+        count=1,
+    )
+    if n_mac2:
+        ns = ns2
+        ns_changed = True
+        print("[AUTO-FIX] Moved VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT check inside mnt_add_count()")
+
     # 7b. Replace 6.12 susfs_alloc_unshare_ksu_vfsmnt / susfs_alloc_non_unshare_ksu_vfsmnt with 6.18 mnt_id_xa/hlist versions
     new_alloc_block = """#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 static struct mount *susfs_alloc_unshare_ksu_vfsmnt(const char *name, int old_mnt_id)
