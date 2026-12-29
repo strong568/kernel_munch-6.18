@@ -288,9 +288,12 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-sony-xperia-edo-pdx206.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-xiaomi-elish-boe.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-xiaomi-elish-csot.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-xiaomi-pipa.dtb
+sm8250-xiaomi-munch-dtbs := sm8250-xiaomi-munch-base.dtb sm8250-xiaomi-munch-overlay.dtbo
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-xiaomi-munch.dtb
+DTC_FLAGS_sm8250-xiaomi-munch-overlay := -Wno-interrupts_property
 ifeq ($(CONFIG_QCOM_SDE_DISPLAY),y)
 $(obj)/sm8250-xiaomi-munch.dtb: private dtc_cpp_flags += -DQCOM_SDE_DISPLAY
+$(obj)/sm8250-xiaomi-munch-overlay.dtbo: private dtc_cpp_flags += -DQCOM_SDE_DISPLAY
 endif
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8350-hdk.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8350-microsoft-surface-duo2.dtb
@@ -357,8 +360,10 @@ dtb-$(CONFIG_ARCH_QCOM)	+= x1p42100-lenovo-thinkbook-16.dtb x1p42100-lenovo-thin
 
 ifeq ($(CONFIG_MUNCH_CAMERA),y)
 $(obj)/sm8250-xiaomi-munch.dtb: private dtc_cpp_flags += -DMUNCH_CAMERA
+$(obj)/sm8250-xiaomi-munch-overlay.dtbo: private dtc_cpp_flags += -DMUNCH_CAMERA
 endif
 
 ifeq ($(CONFIG_MSM_CVP_V4L2),y)
 $(obj)/sm8250-xiaomi-munch.dtb: private dtc_cpp_flags += -DMUNCH_CVP
+$(obj)/sm8250-xiaomi-munch-overlay.dtbo: private dtc_cpp_flags += -DMUNCH_CVP
 endif
