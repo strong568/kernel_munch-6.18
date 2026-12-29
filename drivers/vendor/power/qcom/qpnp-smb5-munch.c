@@ -3342,8 +3342,9 @@ static int smb5_batt_set_prop(struct power_supply *psy,
 		chg->sw_jeita_enabled = !!val->intval;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
-		chg->batt_profile_fcc_ua = val->intval;
-		vote(chg->fcc_votable, BATT_PROFILE_VOTER, true, val->intval);
+		chg->batt_profile_fcc_ua = clamp(val->intval, 0, 15000000);
+		vote(chg->fcc_votable, BATT_PROFILE_VOTER, true,
+				chg->batt_profile_fcc_ua);
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_QNOVO:
 		vote(chg->pl_disable_votable, PL_QNOVO_VOTER,
@@ -3474,6 +3475,7 @@ static int smb5_batt_prop_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
 //#endif
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
 	case POWER_SUPPLY_PROP_CP_TO_SW_STATUS:
 		return 1;
 	default:

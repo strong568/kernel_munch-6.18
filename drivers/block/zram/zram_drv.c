@@ -24,6 +24,7 @@
 #include <linux/device.h>
 #include <linux/highmem.h>
 #include <linux/slab.h>
+#include <linux/sizes.h>
 #include <linux/backing-dev.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
@@ -3258,6 +3259,12 @@ static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
 	disksize = memparse(buf, NULL);
 	if (!disksize)
 		return -EINVAL;
+
+	/* 404-fork parity: fixed 6 GiB zram size regardless of the
+	 * userspace-provided value (parsed above only for validation).
+	 */
+	disksize = PAGE_ALIGN((u64)SZ_1G * 6);
+	pr_info("Setting zRAM size to %llu GB\n", disksize / 1073741824);
 
 	guard(rwsem_write)(&zram->init_lock);
 	if (init_done(zram)) {

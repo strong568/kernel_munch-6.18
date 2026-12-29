@@ -31,7 +31,11 @@ static inline unsigned long map_util_freq(unsigned long util,
 
 static inline unsigned long map_util_perf(unsigned long util)
 {
-	return util + (util >> 2);
+	/* No extra DVFS headroom inflation, matching the 404-fork
+	 * experiment that set the per-cluster factors to
+	 * SCHED_CAPACITY_SCALE (1024).
+	 */
+	return util;
 }
 #endif /* CONFIG_CPU_FREQ */
 

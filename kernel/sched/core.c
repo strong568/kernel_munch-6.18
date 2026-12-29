@@ -1756,13 +1756,50 @@ static void uclamp_update_util_min_rt_default(struct task_struct *p)
 	__uclamp_update_util_min_rt_default(p);
 }
 
+#ifdef CONFIG_UCLAMP_TASK_GROUP
+/*
+ * uclamp_max caps for the standard Android cgroup groups, ported from
+ * the 404-fork uclamp assist experiment (percent of capacity). These
+ * cap the group aggregate clamp in uclamp_tg_restrict(); top-app and
+ * the min clamps are intentionally unchanged. A return of 0 means no
+ * cap applies to the group.
+ */
+static const struct {
+	const char *name;
+	unsigned int cap_pct;
+} uclamp_assist_caps[] = {
+	{ "foreground",		70 },
+	{ "system-background",	30 },
+	{ "background",		20 },
+};
+
+static unsigned int uclamp_assist_cap(struct task_group *tg)
+{
+	struct cgroup_subsys_state *css = &tg->css;
+	const char *name;
+	int i;
+
+	if (!css->kn)
+		return 0;
+
+	name = css->kn->name;
+	for (i = 0; i < ARRAY_SIZE(uclamp_assist_caps); i++) {
+		if (!strcmp(name, uclamp_assist_caps[i].name))
+			return uclamp_assist_caps[i].cap_pct *
+				SCHED_CAPACITY_SCALE / 100;
+	}
+
+	return 0;
+}
+#endif /* CONFIG_UCLAMP_TASK_GROUP */
+
 static inline struct uclamp_se
 uclamp_tg_restrict(struct task_struct *p, enum uclamp_id clamp_id)
 {
 	/* Copy by value as we could modify it */
 	struct uclamp_se uc_req = p->uclamp_req[clamp_id];
 #ifdef CONFIG_UCLAMP_TASK_GROUP
-	unsigned int tg_min, tg_max, value;
+	unsigned int tg_min, tg_max, value, assist_cap;
 
 	/*
 	 * Tasks in autogroups or root task group will be
@@ -1775,6 +1812,11 @@ uclamp_tg_restrict(struct task_struct *p, enum uclamp_id clamp_id)
 
 	tg_min = task_group(p)->uclamp[UCLAMP_MIN].value;
 	tg_max = task_group(p)->uclamp[UCLAMP_MAX].value;
+
+	assist_cap = uclamp_assist_cap(task_group(p));
+	if (assist_cap && tg_max > assist_cap)
+		tg_max = assist_cap;
+
 	value = uc_req.value;
 	value = clamp(value, tg_min, tg_max);
 	uclamp_se_set(&uc_req, value, false);
