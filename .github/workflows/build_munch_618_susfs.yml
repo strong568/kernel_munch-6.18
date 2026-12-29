@@ -450,6 +450,37 @@ jobs:
               ;;
           esac
 
+      # Chú thích: in thông tin KSU Manager cho mọi ksu_variant
+      - name: Print KSU Manager info (${{ matrix.ksu_variant }})
+        if: ${{ matrix.ksu_variant != 'none' }}
+        working-directory: kernel
+        run: |
+          KSU_DIR=$(readlink -f drivers/kernelsu 2>/dev/null || echo drivers/kernelsu)
+          VER=$(grep -oE 'KSU_VERSION := [0-9]+' "$KSU_DIR/Kbuild" 2>/dev/null | grep -oE '[0-9]+' || echo unknown)
+          TAG=$(grep -oE 'KSU_VERSION_TAG := [^ ]+' "$KSU_DIR/Kbuild" 2>/dev/null | awk '{print $3}' || echo unknown)
+          PKG=$(grep -rhoE 'KSU_MANAGER_PACKAGE[^"]*"[^"]+"' "$KSU_DIR" 2>/dev/null | head -1 | grep -oE '"[^"]+"' | tr -d '"' || echo "me.weishu.kernelsu (default)")
+          case "${{ matrix.ksu_variant }}" in
+            keep-intree|ksu-next) NAME="KernelSU-Next Manager" ;;
+            sukisu-ultra) NAME="SukiSU-Ultra Manager" ;;
+            resukisu) NAME="ReSukiSU Manager" ;;
+            bakasu) NAME="BakaSU Manager" ;;
+            finasu) NAME="FinaSU Manager" ;;
+            noroisu) NAME="noroiSU Manager" ;;
+            kowx712-ksu) NAME="KernelSU Manager (kowx712)" ;;
+            midori-ksu) NAME="KernelSU Manager (midori)" ;;
+            rsuntk-ksu) NAME="KernelSU Manager (rsuntk)" ;;
+            official-ksu) NAME="KernelSU Manager" ;;
+            *) NAME="KernelSU Manager" ;;
+          esac
+          # keep-intree: tự nhận diện biến thể từ cây, đổi KSU không cần sửa workflow
+          if [ "${{ matrix.ksu_variant }}" = "keep-intree" ]; then
+            if grep -rqi "SukiSU" "$KSU_DIR/Kconfig" 2>/dev/null; then NAME="SukiSU Manager"
+            elif grep -rqi "BakaSU" "$KSU_DIR/Kconfig" 2>/dev/null; then NAME="BakaSU Manager"
+            elif ! grep -rqi "KernelSU-Next" "$KSU_DIR/Kconfig" "$KSU_DIR/Kbuild" 2>/dev/null; then NAME="KernelSU Manager"; fi
+          fi
+          echo "::notice title=KSU Manager (${{ matrix.ksu_variant }})::Tên: $NAME | Tên gói: $PKG | Phiên bản: $TAG (version code $VER)"
+          echo "KSU Manager (${{ matrix.ksu_variant }}): $NAME | package=$PKG | version=$TAG ($VER)" >> "$GITHUB_STEP_SUMMARY"
+          
       - name: Verify & Fix KernelSU Kbuild & Include Paths (Linux 6.18 O=out fix)
         if: ${{ matrix.ksu_variant != 'none' }}
         working-directory: kernel
