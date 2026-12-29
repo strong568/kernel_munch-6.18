@@ -302,6 +302,9 @@ static void kgsl_destroy_ion(struct kgsl_memdesc *memdesc)
 				struct kgsl_mem_entry, memdesc);
 	struct kgsl_dma_buf_meta *meta = entry->priv_data;
 
+	if (memdesc->priv & KGSL_MEMDESC_MAPPED)
+		return;
+
 	if (meta != NULL) {
 		remove_dmabuf_list(meta);
 		if (meta->attach) {
@@ -335,6 +338,9 @@ static void kgsl_destroy_anon(struct kgsl_memdesc *memdesc)
 	int i = 0, j;
 	struct scatterlist *sg;
 	struct page *page;
+
+	if (memdesc->priv & KGSL_MEMDESC_MAPPED)
+		return;
 
 	for_each_sg(memdesc->sgt->sgl, sg, memdesc->sgt->nents, i) {
 		page = sg_page(sg);
@@ -2627,8 +2633,19 @@ static int kgsl_setup_dmabuf_useraddr(struct kgsl_device *device,
 
 		/* Look for the fd that matches this the vma file */
 		fd = iterate_fd(current->files, 0, match_file, vma->vm_file);
-		if (fd != 0)
+		if (fd != 0) {
 			dmabuf = dma_buf_get(fd - 1);
+			/*
+			 * The fd can be closed and reused before dma_buf_get(),
+			 * which then returns another buffer than the mapped one.
+			 */
+			if (!IS_ERR(dmabuf) &&
+			    dmabuf != vma->vm_file->private_data) {
+				dma_buf_put(dmabuf);
+				mmap_read_unlock(current->mm);
+				return -EBADF;
+			}
+		}
 	}
 
 	if (IS_ERR_OR_NULL(dmabuf)) {
@@ -5279,18 +5296,6 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	if (status)
 		goto error_close_mmu;
 
-	/*
-	 * The default request type PM_QOS_REQ_ALL_CORES is
-	 * applicable to all CPU cores that are online and
-	 * would have a power impact when there are more
-	 * number of CPUs. PM_QOS_REQ_AFFINE_IRQ request
-	 * type shall update/apply the vote only to that CPU to
-	 * which IRQ's affinity is set to.
-	 */
-	/* no IRQ-affine requests any more: the latency limit is global */
-	cpu_latency_qos_add_request(&device->pwrctrl.pm_qos_req_dma,
-				PM_QOS_DEFAULT_VALUE);
-
 	device->events_worker = kthread_run_worker(0, "kgsl-events");
 	sched_setscheduler(device->events_worker->task, SCHED_FIFO, &param);
 	/* Initialize common sysfs entries */
@@ -5320,7 +5325,8 @@ void kgsl_device_platform_remove(struct kgsl_device *device)
 
 	kgsl_pwrctrl_uninit_sysfs(device);
 
-	pm_qos_remove_request(&device->pwrctrl.pm_qos_req_dma);
+	cancel_work_sync(&device->pwrctrl.pm_qos_ws);
+	irq_latency_qos_clear(&device->pwrctrl.pm_qos_req_dma);
 
 	idr_destroy(&device->context_idr);
 
