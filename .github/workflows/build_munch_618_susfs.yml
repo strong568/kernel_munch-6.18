@@ -1446,6 +1446,7 @@ jobs:
             echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
             echo "- **Branch:** \`${KERNEL_BRANCH}\`"
             echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
+            echo "- **KSU Manager:** tên/gói/phiên bản xem step Print KSU Manager info trong log từng job"
             echo "- **KSU Engine:** \`${EFF_KSU}\` (ref: \`${{ inputs.ksu_ref }}\`, Multi-Manager: \`${{ inputs.enable_multi_manager }}\`)"
             echo "- **NoMount:** \`${{ inputs.enable_nomount }}\` | **LTO:** \`${{ inputs.lto_mode }}\`"
             if [ "$BUILD_RESULT" != "success" ]; then
