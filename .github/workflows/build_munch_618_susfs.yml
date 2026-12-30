@@ -243,6 +243,7 @@ jobs:
         working-directory: kernel
         run: |
           set -eo pipefail
+          {
           VARIANT="${{ matrix.ksu_variant }}"
           ENABLE_SUSFS="${{ matrix.enable_susfs }}"
           CUSTOM_REF="${{ inputs.ksu_ref }}"
@@ -407,15 +408,36 @@ jobs:
               ;;
           esac
 
+
+          if [ "$VARIANT" != "none" ] && [ -e "drivers/kernelsu" ]; then
+            KSU_REAL=$(readlink -f drivers/kernelsu)
+            KSU_GIT=$(git -C "$KSU_REAL" rev-parse --show-toplevel 2>/dev/null || true)
+            echo "=== [KSU SETUP INFO] ==="
+            echo "KSU_REAL=$KSU_REAL"
+            if [ -n "$KSU_GIT" ] && [ "$KSU_GIT" != "$(pwd)" ]; then
+              echo "KSU_GIT_REMOTE=$(git -C "$KSU_GIT" remote get-url origin 2>/dev/null || echo unknown)"
+              echo "KSU_GIT_BRANCH=$(git -C "$KSU_GIT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo detached)"
+              echo "KSU_GIT_TAG=$(git -C "$KSU_GIT" describe --tags --always 2>/dev/null || echo unknown)"
+              echo "KSU_GIT_COMMIT=$(git -C "$KSU_GIT" log -1 --oneline 2>/dev/null || echo unknown)"
+              echo "KSU_GIT_COUNT=$(git -C "$KSU_GIT" rev-list --count HEAD 2>/dev/null || echo 0)"
+            fi
+            echo "=== [KSU Kbuild/Makefile version lines] ==="
+            grep -nE 'KSU_VERSION|KSU_MANAGER_PACKAGE|KERNELSU_VERSION' "$KSU_REAL/Kbuild" "$KSU_REAL/Makefile" 2>/dev/null || true
+          fi
+          } 2>&1 | tee "$GITHUB_WORKSPACE/ksu_setup.log"
+
       # Chú thích: in thông tin KSU Manager cho mọi ksu_variant
       - name: Print KSU Manager info (${{ matrix.ksu_variant }})
         if: ${{ matrix.ksu_variant != 'none' }}
         working-directory: kernel
         run: |
           KSU_DIR=$(readlink -f drivers/kernelsu 2>/dev/null || echo drivers/kernelsu)
-          VER=$(grep -oE 'KSU_VERSION := [0-9]+' "$KSU_DIR/Kbuild" 2>/dev/null | grep -oE '[0-9]+' || echo unknown)
-          TAG=$(grep -oE 'KSU_VERSION_TAG := [^ ]+' "$KSU_DIR/Kbuild" 2>/dev/null | awk '{print $3}' || echo unknown)
-          PKG=$(grep -rhoE 'KSU_MANAGER_PACKAGE[^"]*"[^"]+"' "$KSU_DIR" 2>/dev/null | head -1 | grep -oE '"[^"]+"' | tr -d '"' || echo "me.weishu.kernelsu (default)")
+          echo "=== KSU Kbuild (log gốc) ==="; grep -nE "KSU_VERSION|KSU_MANAGER_PACKAGE" "$KSU_DIR/Kbuild" 2>/dev/null || true; echo "=== hết log gốc ==="
+          VER=$(grep -oE 'KSU_VERSION[[:space:]]*:?=[[:space:]]*[0-9]{4,}' "$KSU_DIR/Kbuild" 2>/dev/null | grep -oE '[0-9]+$' | head -1)
+          if [ -z "$VER" ]; then BASE=$(grep -oE "expr [0-9]+ \+" "$KSU_DIR/Kbuild" | grep -oE "[0-9]+" | head -1); CNT=$(git -C "$KSU_DIR" rev-list --count HEAD 2>/dev/null); [ -n "$BASE" ] && [ -n "$CNT" ] && VER=$((BASE+CNT)) || VER=unknown; fi
+          TAG=$(grep -oE 'KSU_VERSION_TAG[[:space:]]*:?=[[:space:]]*v?[0-9][0-9A-Za-z._-]*' "$KSU_DIR/Kbuild" 2>/dev/null | sed -E 's/.*=[[:space:]]*//' | head -1); [ -z "$TAG" ] && TAG=unknown
+          PKG=$(grep -rhoE 'KSU_MANAGER_PACKAGE[^"]*"[a-z][a-z0-9_.]+"' "$KSU_DIR" 2>/dev/null | grep -oE '"[a-z][a-z0-9_.]+"' | head -1 | tr -d '"')
+          case "${{ matrix.ksu_variant }}" in noroisu) PKG="com.noroi.supermanager";; esac; [ -z "$PKG" ] && PKG="me.weishu.kernelsu" 
           case "${{ matrix.ksu_variant }}" in
             keep-intree|ksu-next) NAME="KernelSU-Next Manager" ;;
             sukisu-ultra) NAME="SukiSU-Ultra Manager" ;;
@@ -431,9 +453,10 @@ jobs:
           esac
           # keep-intree: tự nhận diện biến thể từ cây, đổi KSU không cần sửa workflow
           if [ "${{ matrix.ksu_variant }}" = "keep-intree" ]; then
-            if grep -rqi "SukiSU" "$KSU_DIR/Kconfig" 2>/dev/null; then NAME="SukiSU Manager"
+            if grep -rqi "KernelSU-Next" "$KSU_DIR/Kconfig" "$KSU_DIR/Kbuild" 2>/dev/null; then NAME="KernelSU-Next Manager"
+            elif grep -rqi "SukiSU" "$KSU_DIR/Kconfig" 2>/dev/null; then NAME="SukiSU Manager"
             elif grep -rqi "BakaSU" "$KSU_DIR/Kconfig" 2>/dev/null; then NAME="BakaSU Manager"
-            elif ! grep -rqi "KernelSU-Next" "$KSU_DIR/Kconfig" "$KSU_DIR/Kbuild" 2>/dev/null; then NAME="KernelSU Manager"; fi
+            else NAME="KernelSU Manager"; fi
           fi
           echo "::notice title=KSU Manager (${{ matrix.ksu_variant }})::Tên: $NAME | Tên gói: $PKG | Phiên bản: $TAG (version code $VER)"
           echo "KSU Manager (${{ matrix.ksu_variant }}): $NAME | package=$PKG | version=$TAG ($VER)" >> "$GITHUB_STEP_SUMMARY"
@@ -525,6 +548,7 @@ jobs:
         working-directory: kernel
         run: |
           set -eo pipefail
+          {
           if [ -f fs/susfs.c ] && [ -f include/linux/susfs.h ]; then
             SUSFS_VER=$(grep -Eo 'SUSFS_VERSION[[:space:]]+"[^"]+"' include/linux/susfs.h | head -n 1 | cut -d'"' -f2 || echo "unknown")
             echo "susfs_ver=$SUSFS_VER" >> "$GITHUB_OUTPUT"
@@ -602,6 +626,7 @@ jobs:
             exit 1
           fi
           echo "All SuSFS patches resolved cleanly for 6.18.39!"
+          } 2>&1 | tee "$GITHUB_WORKSPACE/susfs_setup.log"
       - name: Upload SuSFS Rejects on Failure
         if: failure() && steps.susfs.outputs.has_rejects == 'true'
         uses: actions/upload-artifact@v4
@@ -683,7 +708,21 @@ jobs:
         if: ${{ inputs.enable_nomount }}
         working-directory: kernel
         run: |
+          set -eo pipefail
+          {
           curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash || true
+          NM_DIR=$(find . -maxdepth 3 -type d -iname "*nomount*" | head -1)
+          echo "=== [NOMOUNT SETUP INFO] ==="
+          echo "NOMOUNT_DIR=${NM_DIR:-not-found}"
+          if [ -n "$NM_DIR" ]; then
+            NM_GIT=$(git -C "$NM_DIR" rev-parse --show-toplevel 2>/dev/null || true)
+            if [ -n "$NM_GIT" ] && [ "$NM_GIT" != "$(pwd)" ]; then
+              echo "NOMOUNT_GIT_TAG=$(git -C "$NM_GIT" describe --tags --always 2>/dev/null || echo unknown)"
+              echo "NOMOUNT_GIT_COMMIT=$(git -C "$NM_GIT" log -1 --oneline 2>/dev/null || echo unknown)"
+            fi
+            grep -rnE 'NOMOUNT_VERSION|NM_VERSION|NM_PROTOCOL|MODULE_VERSION' "$NM_DIR" include/linux/nomount* 2>/dev/null | head -n 30 || true
+          fi
+          } 2>&1 | tee "$GITHUB_WORKSPACE/nomount_setup.log"
 
       - name: Configure Kernel (.config via merge_config.sh)
         id: cfg
@@ -867,6 +906,317 @@ jobs:
           fi
 
           ls -lh out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/dtb" "$GITHUB_WORKSPACE/dtbo.img"
+
+      - name: Parse & Report Driver Info (from Logs)
+        id: drvinfo
+        if: ${{ always() && !cancelled() }}
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          EDITION: ${{ matrix.edition }}
+          KSU_VARIANT: ${{ matrix.ksu_variant }}
+          KSU_REF: ${{ inputs.ksu_ref }}
+          ENABLE_SUSFS: ${{ matrix.enable_susfs }}
+          ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
+          SUSFS_VER_STEP: ${{ steps.susfs.outputs.susfs_ver }}
+          SUSFS_BRANCH_STEP: ${{ steps.susfs.outputs.susfs_branch }}
+          SUSFS_COMMIT_STEP: ${{ steps.susfs.outputs.susfs_commit }}
+          KVER: ${{ steps.compile.outputs.kver }}
+        run: |
+          set -eo pipefail
+          python3 - << 'PYEOF'
+          import os, re
+          from pathlib import Path
+
+          ws = Path(os.environ["WORKSPACE"])
+          kdir = ws / "kernel"
+          out_dir = kdir / "out"
+          edition = os.environ["EDITION"]
+          variant = os.environ["KSU_VARIANT"]
+          ksu_ref = os.environ["KSU_REF"]
+          enable_susfs = os.environ["ENABLE_SUSFS"] == "true"
+          enable_nomount = os.environ["ENABLE_NOMOUNT"] == "true"
+
+          def read_text(p: Path) -> str:
+              return p.read_text(encoding="utf-8", errors="ignore") if p.is_file() else ""
+
+          ksu_log = read_text(ws / "ksu_setup.log")
+          susfs_log = read_text(ws / "susfs_setup.log")
+          nomount_log = read_text(ws / "nomount_setup.log")
+          build_log = read_text(ws / "build.log")
+          dot_config = read_text(out_dir / ".config")
+
+          def cfg_enabled(sym: str) -> bool:
+              return re.search(rf"^CONFIG_{sym}=y$", dot_config, re.M) is not None
+
+          # 1) Lọc log thực tế từ build.log liên quan KSU / SuSFS / NoMount
+          drv_pat = re.compile(r"(kernelsu|\bksu\b|finasu|sukisu|resukisu|bakasu|noroisu|kowx|midori|susfs|nomount)", re.I)
+          banner_lines = []
+          cc_counts = {"ksu": 0, "susfs": 0, "nomount": 0}
+          for line in build_log.splitlines():
+              s = line.strip()
+              if re.match(r"^(CC|AR|LD)\s+", s):
+                  if "drivers/kernelsu/" in s:
+                      cc_counts["ksu"] += 1
+                  if "susfs" in s.lower():
+                      cc_counts["susfs"] += 1
+                  if "nomount" in s.lower():
+                      cc_counts["nomount"] += 1
+                  continue
+              if drv_pat.search(s) and (s.startswith("--") or "version" in s.lower() or "susfs" in s.lower() or "nomount" in s.lower()):
+                  banner_lines.append(s)
+
+          # 2) Đọc tên & phiên bản KSU Driver từ build.log + .o.cmd + ksu_setup.log + nguồn
+          name_map = {
+              "none": "None (NoRoot)",
+              "kowx712-ksu": "KOWX712 KernelSU",
+              "midori-ksu": "Midori KernelSU",
+              "rsuntk-ksu": "rsuntk KernelSU",
+              "finasu": "FinaSU",
+              "noroisu": "NoroiSU",
+              "sukisu-ultra": "SukiSU-Ultra",
+              "resukisu": "ReSukiSU",
+              "ksu-next": "KernelSU-Next",
+              "bakasu": "BakaSU",
+              "official-ksu": "Official KernelSU",
+          }
+          ksu_name = name_map.get(variant, variant)
+          ksu_real = (kdir / "drivers/kernelsu").resolve() if (kdir / "drivers/kernelsu").exists() else None
+
+          if variant == "keep-intree":
+              probe = ksu_log + "\n" + "\n".join(banner_lines)
+              if ksu_real:
+                  probe += "\n" + read_text(ksu_real / "Kconfig") + "\n" + read_text(ksu_real / "Kbuild")
+              for kw, label in [
+                  ("FinaSU", "FinaSU (in-tree)"),
+                  ("ReSukiSU", "ReSukiSU (in-tree)"),
+                  ("SukiSU", "SukiSU-Ultra (in-tree)"),
+                  ("KernelSU-Next", "KernelSU-Next (in-tree)"),
+                  ("BakaSU", "BakaSU (in-tree)"),
+                  ("NoroiSU", "NoroiSU (in-tree)"),
+              ]:
+                  if re.search(kw, probe, re.I):
+                      ksu_name = label
+                      break
+              else:
+                  ksu_name = "KernelSU (in-tree)"
+
+          ksu_ver_code = ""
+          ksu_ver_tag = ""
+          ksu_pkg = ""
+          ksu_commit = ""
+
+          if variant != "none":
+              # Ưu tiên 1: Đọc trực tiếp cờ -D đã được Kbuild đánh giá trong out/drivers/kernelsu/.*.cmd
+              cmd_blob = ""
+              ksu_out = out_dir / "drivers/kernelsu"
+              if ksu_out.is_dir():
+                  for f in sorted(ksu_out.rglob("*.o.cmd"))[:20]:
+                      cmd_blob += read_text(f) + "\n"
+              m = re.search(r"-DKSU_VERSION=(\d+)", cmd_blob)
+              if m:
+                  ksu_ver_code = m.group(1)
+              m = (
+                  re.search(r'-DKSU_VERSION_FULL=\\?"([^"\\]+)\\?"', cmd_blob)
+                  or re.search(r'-DKSU_VERSION_TAG=\\?"([^"\\]+)\\?"', cmd_blob)
+              )
+              if m:
+                  ksu_ver_tag = m.group(1)
+              m = re.search(r'-DKSU_MANAGER_PACKAGE=\\?"([^"\\]+)\\?"', cmd_blob)
+              if m:
+                  ksu_pkg = m.group(1)
+
+              # Ưu tiên 2: Đọc từ dòng log trong build.log (vd: -- KernelSU version: 32123, -- FinaSU version: ...)
+              for bl in banner_lines:
+                  if not ksu_ver_code:
+                      m = re.search(r"(?:kernelsu|finasu|sukisu|resukisu|bakasu|noroisu|ksu)[^:\n]*version(?:\s*code)?\s*[:=]\s*(\d{4,})", bl, re.I)
+                      if m:
+                          ksu_ver_code = m.group(1)
+                  if not ksu_ver_tag:
+                      m = re.search(r"(?:version\s*tag|full\s*version|version)\s*[:=]\s*(v?[0-9]+\.[0-9][0-9A-Za-z._-]*)", bl, re.I)
+                      if m:
+                          ksu_ver_tag = m.group(1)
+
+              # Ưu tiên 3: Đọc từ ksu_setup.log & Kbuild/Makefile
+              m = re.search(r"^KSU_GIT_COMMIT=(.+)$", ksu_log, re.M)
+              if m:
+                  ksu_commit = m.group(1).split()[0]
+              if not ksu_ver_tag:
+                  m = re.search(r"^KSU_GIT_TAG=(v[0-9][0-9A-Za-z._-]*)$", ksu_log, re.M)
+                  if m:
+                      ksu_ver_tag = m.group(1)
+              if ksu_real:
+                  kbuild_txt = read_text(ksu_real / "Kbuild") + "\n" + read_text(ksu_real / "Makefile")
+                  if not ksu_ver_code:
+                      m = re.search(r"KSU_VERSION\s*:?=\s*(\d{4,})", kbuild_txt)
+                      if m:
+                          ksu_ver_code = m.group(1)
+                      else:
+                          m_base = re.search(r"expr\s+(\d+)\s*\+", kbuild_txt)
+                          m_cnt = re.search(r"^KSU_GIT_COUNT=(\d+)$", ksu_log, re.M)
+                          if m_base and m_cnt and int(m_cnt.group(1)) > 0:
+                              ksu_ver_code = str(int(m_base.group(1)) + int(m_cnt.group(1)))
+                  if not ksu_ver_tag:
+                      m = re.search(r'KSU_VERSION_TAG\s*:?=\s*"?([vV]?[0-9][0-9A-Za-z._-]*)"?', kbuild_txt)
+                      if m:
+                          ksu_ver_tag = m.group(1)
+                  if not ksu_pkg:
+                      for p in sorted(ksu_real.rglob("*")):
+                          if p.is_file() and (p.suffix in ("", ".c", ".h", ".mk") or p.name in ("Kbuild", "Makefile")):
+                              m = re.search(r'KSU_MANAGER_PACKAGE[^"\n]*"([a-z][a-z0-9_.]+)"', read_text(p))
+                              if m:
+                                  ksu_pkg = m.group(1)
+                                  break
+
+              if not ksu_pkg:
+                  ksu_pkg = "com.noroi.supermanager" if variant == "noroisu" else "me.weishu.kernelsu"
+
+              parts = []
+              if ksu_ver_tag:
+                  parts.append(ksu_ver_tag)
+              if ksu_ver_code:
+                  parts.append(f"code {ksu_ver_code}")
+              if ksu_commit and ksu_commit not in ksu_ver_tag:
+                  parts.append(f"@{ksu_commit}")
+              ksu_ver = " / ".join(parts) if parts else "unknown"
+          else:
+              ksu_ver = "N/A"
+              ksu_pkg = "N/A"
+
+          # 3) Đọc SuSFS từ susfs_setup.log + build.log + include/linux/susfs.h
+          susfs_active = enable_susfs and (variant != "none") and cfg_enabled("KSU_SUSFS")
+          susfs_ver = os.environ.get("SUSFS_VER_STEP", "").strip()
+          susfs_branch = os.environ.get("SUSFS_BRANCH_STEP", "").strip()
+          susfs_commit = os.environ.get("SUSFS_COMMIT_STEP", "").strip()
+
+          if enable_susfs and variant != "none":
+              if not susfs_ver or susfs_ver == "unknown":
+                  for src in ("\n".join(banner_lines), susfs_log, read_text(kdir / "include/linux/susfs.h")):
+                      m = (
+                          re.search(r'SUSFS_VERSION[^"\n]*"([^"]+)"', src)
+                          or re.search(r"SUSFS\s+version\s*[:=]\s*(v?[0-9][0-9A-Za-z._-]*)", src, re.I)
+                      )
+                      if m:
+                          susfs_ver = m.group(1)
+                          break
+              susfs_ver = susfs_ver or "unknown"
+              susfs_branch = susfs_branch or "unknown"
+              susfs_display = f"{susfs_ver} ({susfs_branch}" + (f" @{susfs_commit})" if susfs_commit else ")")
+          else:
+              susfs_ver = "Off"
+              susfs_branch = "N/A"
+              susfs_display = "Off"
+
+          # 4) Đọc NoMount từ nomount_setup.log + build.log + fs/nomount/* + .config
+          nomount_active = enable_nomount and (cfg_enabled("FS_NOMOUNT") or cfg_enabled("NOMOUNT"))
+          nomount_ver = "Off"
+          nomount_commit = ""
+
+          if enable_nomount:
+              nm_ver = ""
+              nm_proto = ""
+              nm_tag = ""
+              nm_sources = nomount_log + "\n" + "\n".join(banner_lines)
+              m = re.search(r"^NOMOUNT_GIT_TAG=(.+)$", nomount_log, re.M)
+              if m and m.group(1).strip() != "unknown":
+                  nm_tag = m.group(1).strip()
+              m = re.search(r"^NOMOUNT_GIT_COMMIT=(.+)$", nomount_log, re.M)
+              if m and m.group(1).strip() != "unknown":
+                  nomount_commit = m.group(1).split()[0]
+
+              nm_files = []
+              for base in (kdir / "fs/nomount", kdir / "nomount", kdir / "drivers/nomount"):
+                  if base.is_dir():
+                      nm_files.extend(
+                          p for p in base.rglob("*")
+                          if p.is_file() and (p.suffix in (".h", ".c", "") or p.name in ("Kbuild", "Makefile"))
+                      )
+              if (kdir / "include/linux").is_dir():
+                  nm_files.extend((kdir / "include/linux").glob("nomount*"))
+              for p in nm_files:
+                  nm_sources += "\n" + read_text(p)
+
+              m = (
+                  re.search(r'(?:NOMOUNT_VERSION|NM_VERSION)\s+"([^"]+)"', nm_sources)
+                  or re.search(r'MODULE_VERSION\s*\(\s*"([^"]+)"\s*\)', nm_sources)
+                  or re.search(r"NoMount[^:\n]*version\s*[:=]\s*(v?[0-9][0-9A-Za-z._-]*)", nm_sources, re.I)
+              )
+              if m:
+                  nm_ver = m.group(1)
+              m = re.search(r'(?:NM_PROTOCOL_VERSION|NOMOUNT_PROTOCOL_VERSION|NM_WIRE_VERSION)\s+(\d+)', nm_sources)
+              if m:
+                  nm_proto = f"proto v{m.group(1)}"
+
+              nm_parts = []
+              if nm_ver:
+                  nm_parts.append(nm_ver)
+              elif nm_tag:
+                  nm_parts.append(nm_tag)
+              if nm_proto:
+                  nm_parts.append(nm_proto)
+              if nomount_commit and nomount_commit not in (nm_tag or ""):
+                  nm_parts.append(f"@{nomount_commit}")
+              nomount_ver = " / ".join(nm_parts) if nm_parts else ("enabled (no version tag)" if nomount_active else "integrated but config OFF")
+
+          # 5) Xuất báo cáo log chi tiết + lưu file driver-log-<edition>.txt
+          report = []
+          report.append("============================================================")
+          report.append(f" DRIVER REPORT [{edition}] | Kernel: {os.environ.get('KVER') or 'N/A'}")
+          report.append("============================================================")
+          report.append(f" KSU Driver : {ksu_name} (input={variant}, ref={ksu_ref})")
+          report.append(f" KSU Version: {ksu_ver}")
+          report.append(f" KSU Package: {ksu_pkg}")
+          report.append(f" KSU Config : CONFIG_KSU={'y' if cfg_enabled('KSU') else 'n'} | compiled_objs={cc_counts['ksu']}")
+          report.append(f" SuSFS      : {susfs_display} | CONFIG_KSU_SUSFS={'y' if cfg_enabled('KSU_SUSFS') else 'n'} | compiled_objs={cc_counts['susfs']}")
+          report.append(f" NoMount    : {nomount_ver} | active={'y' if nomount_active else 'n'} | compiled_objs={cc_counts['nomount']}")
+          report.append("------------------------------------------------------------")
+          report.append(" [LOG TỪ BUILD.LOG (KSU / SuSFS / NoMount)]")
+          report.extend(banner_lines[:60] if banner_lines else [" (Không có dòng banner nào trong build.log)"])
+          report.append("------------------------------------------------------------")
+          report.append(" [LOG SETUP KSU (40 dòng cuối)]")
+          report.extend(ksu_log.splitlines()[-40:] if ksu_log else [" (Trống)"])
+          report.append("------------------------------------------------------------")
+          report.append(" [LOG SETUP SUSFS (25 dòng cuối)]")
+          report.extend(susfs_log.splitlines()[-25:] if susfs_log else [" (Không chạy SuSFS)"])
+          report.append("------------------------------------------------------------")
+          report.append(" [LOG SETUP NOMOUNT (30 dòng cuối)]")
+          report.extend(nomount_log.splitlines()[-30:] if nomount_log else [" (Không chạy NoMount)"])
+
+          report_txt = "\n".join(report) + "\n"
+          print(report_txt)
+          (ws / f"driver-log-{edition}.txt").write_text(report_txt, encoding="utf-8")
+
+          # 6) Ghi Annotation ::notice + GITHUB_STEP_SUMMARY + GITHUB_OUTPUT
+          print(f"::notice title=KSU Driver ({edition})::{ksu_name} | Version: {ksu_ver} | Package: {ksu_pkg}")
+          print(f"::notice title=SuSFS ({edition})::{susfs_display}")
+          print(f"::notice title=NoMount ({edition})::{nomount_ver} (active={nomount_active})")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sf:
+                  sf.write(f"### Driver Info — `{edition}`\n\n")
+                  sf.write("| Thành phần | Tên / Trạng thái | Phiên bản (đọc từ log) | Compiled |\n")
+                  sf.write("| :--- | :--- | :--- | :--- |\n")
+                  sf.write(f"| **KSU Driver** | `{ksu_name}` (`{variant}`) | `{ksu_ver}` (pkg: `{ksu_pkg}`) | {cc_counts['ksu']} files |\n")
+                  sf.write(f"| **SuSFS** | `{'Enabled' if susfs_active else 'Off'}` | `{susfs_display}` | {cc_counts['susfs']} files |\n")
+                  sf.write(f"| **NoMount** | `{'Enabled' if nomount_active else 'Off'}` | `{nomount_ver}` | {cc_counts['nomount']} files |\n\n")
+
+          out_path = os.environ.get("GITHUB_OUTPUT")
+          if out_path:
+              with open(out_path, "a", encoding="utf-8") as of:
+                  for k, v in {
+                      "ksu_name": ksu_name,
+                      "ksu_ver": ksu_ver,
+                      "ksu_pkg": ksu_pkg,
+                      "susfs_ver": susfs_ver,
+                      "susfs_branch": susfs_branch,
+                      "susfs_active": "true" if susfs_active else "false",
+                      "nomount_ver": nomount_ver,
+                      "nomount_active": "true" if nomount_active else "false",
+                  }.items():
+                      clean_v = str(v).replace("\n", " ").replace("\r", " ")
+                      of.write(f"{k}={clean_v}\n")
+          PYEOF
+
 
       - name: Package AnyKernel3 Zip
         id: pkg
