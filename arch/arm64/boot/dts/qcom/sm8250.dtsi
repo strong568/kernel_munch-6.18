@@ -2730,9 +2730,9 @@
 			clock-names = "core";
 
 			interconnects = <&aggre2_noc MASTER_IPA 0 &mc_virt SLAVE_EBI_CH0 0>,
+					<&aggre2_noc MASTER_IPA 0 &system_noc SLAVE_OCIMEM 0>,
 					<&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_IPA_CFG 0>;
-			interconnect-names = "memory",
-					     "config";
+			interconnect-names = "memory", "imem", "config";
 
 			qcom,qmp = <&aoss_qmp>;
 

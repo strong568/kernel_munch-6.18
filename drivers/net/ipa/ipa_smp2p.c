@@ -233,7 +233,8 @@ ipa_smp2p_init(struct ipa *ipa, struct platform_device *pdev, bool modem_init)
 	valid_state = qcom_smem_state_get(dev, "ipa-clock-enabled-valid",
 					  &valid_bit);
 	if (IS_ERR(valid_state))
-		return PTR_ERR(valid_state);
+		return dev_err_probe(dev, PTR_ERR(valid_state),
+				     "error getting ipa-clock-enabled-valid state\n");
 	if (valid_bit >= 32) {		/* BITS_PER_U32 */
 		ret = -EINVAL;
 		goto err_valid_state_put;
@@ -242,7 +243,8 @@ ipa_smp2p_init(struct ipa *ipa, struct platform_device *pdev, bool modem_init)
 	enabled_state = qcom_smem_state_get(dev, "ipa-clock-enabled",
 					    &enabled_bit);
 	if (IS_ERR(enabled_state)) {
-		ret = PTR_ERR(enabled_state);
+		ret = dev_err_probe(dev, PTR_ERR(enabled_state),
+				    "error getting ipa-clock-enabled state\n");
 		goto err_valid_state_put;
 	}
 	if (enabled_bit >= 32) {		/* BITS_PER_U32 */

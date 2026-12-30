@@ -813,23 +813,27 @@ static int ipa_probe(struct platform_device *pdev)
 
 	loader = ipa_firmware_loader(dev);
 	if (loader == IPA_LOADER_INVALID)
-		return -EINVAL;
+		return dev_err_probe(dev, -EINVAL,
+				     "invalid qcom,gsi-loader value\n");
 	if (loader == IPA_LOADER_DEFER)
-		return -EPROBE_DEFER;
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "waiting for SCM to load GSI firmware\n");
 
 	/* The IPA interrupt might not be ready when we're probed, so this
 	 * might return -EPROBE_DEFER.
 	 */
 	interrupt = ipa_interrupt_init(pdev);
 	if (IS_ERR(interrupt))
-		return PTR_ERR(interrupt);
+		return dev_err_probe(dev, PTR_ERR(interrupt),
+				     "error initializing interrupt\n");
 
 	/* The clock and interconnects might not be ready when we're probed,
 	 * so this might return -EPROBE_DEFER.
 	 */
 	power = ipa_power_init(dev, data->power_data);
 	if (IS_ERR(power)) {
-		ret = PTR_ERR(power);
+		ret = dev_err_probe(dev, PTR_ERR(power),
+				    "error initializing power\n");
 		goto err_interrupt_exit;
 	}
 
@@ -875,8 +879,10 @@ static int ipa_probe(struct platform_device *pdev)
 		goto err_endpoint_exit;
 
 	ret = ipa_smp2p_init(ipa, pdev, loader == IPA_LOADER_MODEM);
-	if (ret)
+	if (ret) {
+		dev_err_probe(dev, ret, "error initializing SMP2P\n");
 		goto err_table_exit;
+	}
 
 	/* Power needs to be active for config and setup */
 	ret = pm_runtime_get_sync(dev);

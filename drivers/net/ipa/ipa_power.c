@@ -72,7 +72,8 @@ static int ipa_interconnect_init(struct ipa_power *power,
 	ret = of_icc_bulk_get(power->dev, power->interconnect_count,
 			      power->interconnect);
 	if (ret)
-		return ret;
+		return dev_err_probe(power->dev, ret,
+				     "error getting interconnects\n");
 
 	/* All interconnects are initially disabled */
 	icc_bulk_disable(power->interconnect_count, power->interconnect);
