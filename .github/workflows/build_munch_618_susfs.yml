@@ -1177,8 +1177,8 @@ jobs:
                   nm_parts.append(nm_tag)
               if nm_proto:
                   nm_parts.append(nm_proto)
-              if nm_commit and nm_commit not in (nm_tag or ""):
-                  nm_parts.append(f"@{nm_commit}")
+              if nomount_commit and nomount_commit not in (nm_tag or ""):
+                  nm_parts.append(f"@{nomount_commit}")
               nomount_ver = " / ".join(nm_parts) if nm_parts else ("enabled (no version tag)" if nomount_active else "integrated but config OFF")
 
           # 5) Xuất báo cáo log chi tiết + lưu file driver-log-<edition>.txt
