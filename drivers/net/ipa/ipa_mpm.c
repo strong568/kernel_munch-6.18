@@ -44,6 +44,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 
 #include "ipa.h"
@@ -185,14 +186,21 @@ static int ipa_mpm_map_page(struct ipa *ipa, struct mhi_device *mhi_dev,
 	if (both && ipa_dom) {
 		ret = iommu_map(ipa_dom, iova, pa, sz,
 				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
-		if (ret)
+		if (ret) {
+			dev_warn(ipa->dev,
+				 "MPM IOVA map IPA domain failed: iova=%#llx phys=%#llx size=%zu (%d)\n",
+				 iova, (u64)pa, sz, ret);
 			return ret;
+		}
 		map->mapped_ipa = true;
 	}
 	if (pcie_dom) {
 		ret = iommu_map(pcie_dom, iova, pa, sz,
 				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
 		if (ret) {
+			dev_warn(ipa->dev,
+				 "MPM IOVA map PCIe domain failed: iova=%#llx phys=%#llx size=%zu (%d)\n",
+				 iova, (u64)pa, sz, ret);
 			if (map->mapped_ipa)
 				iommu_unmap(ipa_dom, iova, sz);
 			return ret;
@@ -243,6 +251,21 @@ struct ipa_mpm_dir_maps {
 };
 static struct ipa_mpm_dir_maps ipa_mpm_maps[IPA_MPM_CHAN_COUNT][2];
 
+/* Physical address of a GSI ring.  Rings come from
+ * dma_alloc_coherent(), whose CPU address is a non-linear remap
+ * on arm64, so virt_to_phys() on it yields a bogus address above
+ * the SMMU output range and iommu_map() fails with -ERANGE.
+ * Resolve through the page instead; the coherent allocation is
+ * physically contiguous, so one base covers the whole ring.
+ */
+static phys_addr_t ipa_mpm_ring_phys(void *virt)
+{
+	struct page *page = is_vmalloc_addr(virt) ?
+		vmalloc_to_page(virt) : virt_to_page(virt);
+
+	return page_to_phys(page) + offset_in_page(virt);
+}
+
 /* Program the CCA/ECA pair for one direction of an MHI prime
  * channel.  The rings are the AP GSI endpoint rings, crossed as
  * in the vendor driver: the device channel ring is the AP event
@@ -284,25 +307,30 @@ static int ipa_mpm_configure_one(struct ipa *ipa,
 			&ipa_mpm_maps[index][ul ? 0 : 1];
 
 		ret = ipa_mpm_map_page(ipa, mhi_dev,
-				       virt_to_phys(evt_ring->virt),
+				       ipa_mpm_ring_phys(evt_ring->virt),
 				       evt_ring->count *
 					       IPA_MPM_RING_ELEMENT_SIZE,
 				       true, &maps->evt_ring);
 		if (ret)
 			return ret;
 		ret = ipa_mpm_map_page(ipa, mhi_dev,
-				       virt_to_phys(channel->tre_ring.virt),
+				       ipa_mpm_ring_phys(channel->tre_ring.virt),
 				       channel->tre_ring.count *
 					       IPA_MPM_RING_ELEMENT_SIZE,
 				       true, &maps->tre_ring);
-		if (ret)
+		if (ret) {
+			ipa_mpm_unmap_page(ipa, mhi_dev, &maps->evt_ring);
 			return ret;
+		}
 		ret = ipa_mpm_map_page(ipa, mhi_dev,
 				       gsi_channel_doorbell_addr(&ipa->gsi,
 						endpoint->channel_id),
 				       sizeof(u32), false, &maps->doorbell);
-		if (ret)
+		if (ret) {
+			ipa_mpm_unmap_page(ipa, mhi_dev, &maps->tre_ring);
+			ipa_mpm_unmap_page(ipa, mhi_dev, &maps->evt_ring);
 			return ret;
+		}
 		maps->valid = true;
 	}
 
