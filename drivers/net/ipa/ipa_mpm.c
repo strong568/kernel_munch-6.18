@@ -395,6 +395,13 @@ static int ipa_mpm_gsi_start(struct ipa *ipa, int index)
 		pm_runtime_put_noidle(ipa->dev);
 		return ret;
 	}
+	/* pm_runtime_get_sync() returns 1 when the device was already
+	 * active; that is not a stage result.  After a modem SSR the
+	 * AP endpoints are still enabled, so every endpoint below is
+	 * skipped and the leaked 1 was recorded as stage_error=1
+	 * (MHIP_1/ADPL "failed (1)" on rebind, bugreport 05:36).
+	 */
+	ret = 0;
 	for (i = 0; i < ARRAY_SIZE(names); i++) {
 		struct ipa_endpoint *ep;
 
@@ -729,6 +736,26 @@ static void ipa_mpm_mhi_remove(struct mhi_device *mhi_dev)
 	}
 
 	mutex_lock(&ipa->mpm.lock);
+	/* A modem SSR removes all three channels before rebind.
+	 * Their carved IOVA mappings were just unmapped above, so
+	 * once no channel is bound and no mapping remains, rewind
+	 * the carved allocator; otherwise every SSR cycle leaks
+	 * window space until mapping falls back to physical.
+	 */
+	{
+		bool any_bound = false, any_map = false;
+		int i, dir;
+
+		for (i = 0; i < IPA_MPM_CHAN_COUNT; i++)
+			if (i != index && ipa->mpm.channel[i].bound)
+				any_bound = true;
+		for (i = 0; i < IPA_MPM_CHAN_COUNT; i++)
+			for (dir = 0; dir < 2; dir++)
+				if (ipa_mpm_maps[i][dir].valid)
+					any_map = true;
+		if (!any_bound && !any_map && ipa->mpm.iova_base)
+			ipa->mpm.iova_next = ipa->mpm.iova_base;
+	}
 	ipa->mpm.channel[index].bound = false;
 	ipa->mpm.channel[index].ul_configured = false;
 	ipa->mpm.channel[index].dl_configured = false;
