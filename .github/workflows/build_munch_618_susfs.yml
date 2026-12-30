@@ -447,6 +447,16 @@ jobs:
                 echo "KSU_GIT_COMMIT=$(git -C "$KSU_GIT" log -1 --oneline 2>/dev/null || echo unknown)"
                 echo "KSU_GIT_COUNT=$(git -C "$KSU_GIT" rev-list --count HEAD 2>/dev/null || echo 0)"
               fi
+              # Gói manager thật nằm ở manager/build.gradle.kts của repo KSU (cây kernel thường không khai KSU_MANAGER_PACKAGE)
+              KSU_MANAGER_PKG=""
+              for KEY in defaultManagerPackageName managerPackageName namespace; do
+                for f in "$KSU_GIT/manager/build.gradle.kts" "$KSU_GIT/manager/app/build.gradle.kts" "$KSU_REAL/../manager/build.gradle.kts" "$KSU_REAL/../manager/app/build.gradle.kts"; do
+                  [ -f "$f" ] || continue
+                  KSU_MANAGER_PKG=$(grep -h "$KEY" "$f" 2>/dev/null | grep -oE '"[a-z][a-z0-9_.]*\.[a-z0-9_.]+"' | tail -1 | tr -d '"')
+                  [ -n "$KSU_MANAGER_PKG" ] && break 2
+                done
+              done
+              echo "KSU_MANAGER_PKG=${KSU_MANAGER_PKG:-unknown}"
               echo "=== [KSU Kbuild/Makefile version lines] ==="
               grep -nE 'KSU_VERSION|KSU_MANAGER_PACKAGE|KERNELSU_VERSION' "$KSU_REAL/Kbuild" "$KSU_REAL/Makefile" 2>/dev/null || true
             fi
@@ -1030,6 +1040,11 @@ jobs:
           ksu_commit = ""
 
           if variant != "none":
+              # Ưu tiên 0: gói manager thật từ manager/build.gradle.kts, Setup đã ghi vào ksu_setup.log
+              m = re.search(r"^KSU_MANAGER_PKG=([a-z][a-z0-9_.]*\.[a-z0-9_.]+)$", ksu_log, re.M)
+              if m:
+                  ksu_pkg = m.group(1)
+
               # Ưu tiên 1: Đọc trực tiếp cờ -D đã được Kbuild đánh giá trong out/drivers/kernelsu/.*.cmd
               cmd_blob = ""
               ksu_out = out_dir / "drivers/kernelsu"
@@ -1046,7 +1061,7 @@ jobs:
               if m:
                   ksu_ver_tag = m.group(1)
               m = re.search(r'-DKSU_MANAGER_PACKAGE=\\?"([^"\\]+)\\?"', cmd_blob)
-              if m:
+              if m and not ksu_pkg:
                   ksu_pkg = m.group(1)
 
               # Ưu tiên 2: Đọc từ dòng log trong build.log (vd: -- KernelSU version: 32123, -- FinaSU version: ...)
@@ -1092,7 +1107,7 @@ jobs:
                                   break
 
               if not ksu_pkg:
-                  ksu_pkg = "com.noroi.supermanager" if variant == "noroisu" else "me.weishu.kernelsu"
+                  ksu_pkg = {"noroisu": "com.noroi.supermanager", "finasu": "me.yuki.fina"}.get(variant, "me.weishu.kernelsu")
 
               parts = []
               if ksu_ver_tag:
