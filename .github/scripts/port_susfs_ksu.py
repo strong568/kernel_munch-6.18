@@ -1309,6 +1309,45 @@ def fix_abi_compat(ksu_dir: Path, kernel_dir: Path):
             raise SystemExit(f"ERROR: 2-arg susfs_is_inode_sus_path call still present in {path_hide}")
 
 
+def fix_patch_memory_kbuild(ksu_dir: Path):
+    # 10_enable_susfs_for_ksu.patch drops hook/<arch>/patch_memory.o from
+    # Kbuild (upstream KSU no longer needs it after the patch), but some
+    # forks (e.g. SukiSU-Ultra) still call ksu_patch_text() from built
+    # files such as feature/mount_hide.c / feature/selinux_hide.c, which
+    # then fails at vmlinux link with an undefined symbol. Restore the
+    # arch patch_memory.o lines when a built source still references it.
+    kbuild = ksu_dir / "Kbuild"
+    if not kbuild.is_file():
+        return
+    kb = kbuild.read_text(encoding="utf-8", errors="ignore")
+    if "patch_memory.o" in kb:
+        return
+    built = set(re.findall(r"kernelsu-objs\s*\+?=\s*(\S+\.o)", kb))
+    users = []
+    for obj in sorted(built):
+        src = ksu_dir / (obj[:-2] + ".c")
+        if src.is_file() and "ksu_patch_text(" in src.read_text(encoding="utf-8", errors="ignore"):
+            users.append(obj)
+    if not users:
+        return
+    block = (
+        "ifeq ($(CONFIG_ARM64),y)\n"
+        "kernelsu-objs += hook/arm64/patch_memory.o\n"
+        "else ifeq ($(CONFIG_X86_64),y)\n"
+        "kernelsu-objs += hook/x86_64/patch_memory.o\n"
+        "else ifeq ($(CONFIG_RISCV),y)\n"
+        "kernelsu-objs += hook/riscv64/patch_memory.o\n"
+        "endif\n"
+    )
+    anchor = "kernelsu-objs += hook/setuid_hook.o\n"
+    if anchor in kb:
+        kb = kb.replace(anchor, anchor + block, 1)
+    else:
+        kb = kb.rstrip("\n") + "\n" + block
+    kbuild.write_text(kb, encoding="utf-8")
+    print(f"[SUSFS-KSU-PORT] Restored hook/<arch>/patch_memory.o in Kbuild (ksu_patch_text used by {', '.join(users)}).")
+
+
 def has_native_susfs(ksu_dir: Path) -> bool:
     kconfig = ksu_dir / "Kconfig"
     if kconfig.is_file() and re.search(r"^config\s+KSU_SUSFS\b", kconfig.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE):
@@ -1371,6 +1410,7 @@ def main():
         fix_dispatch_c(ksu_dir)
         fix_selinux_rules_c(ksu_dir)
         fix_sepolicy_c(ksu_dir)
+        fix_patch_memory_kbuild(ksu_dir)
 
         rejs = sorted(ksu_dir.rglob("*.rej"))
         if rejs:
