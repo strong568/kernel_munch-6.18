@@ -636,6 +636,56 @@ out_release_firmware:
 	return ret;
 }
 
+/* GSI firmware may not be reachable when probe runs (on Android the
+ * vendor firmware partition is mounted by init well after built-in
+ * drivers probe, and the direct firmware load fails with -ENOENT
+ * until then).  Loading it synchronously in probe therefore fails
+ * and leaves the device unbound.  Load it from a workqueue instead,
+ * retrying until the firmware appears, like remoteproc does.
+ */
+#define IPA_FW_RETRY_DELAY_MS	5000
+#define IPA_FW_MAX_RETRIES	24
+
+static void ipa_firmware_work(struct work_struct *work)
+{
+	struct ipa *ipa = container_of(to_delayed_work(work), struct ipa,
+				       fw_work);
+	struct device *dev = ipa->dev;
+	int ret;
+
+	ret = pm_runtime_get_sync(dev);
+	if (ret < 0) {
+		dev_err(dev, "error %d getting power for firmware load\n",
+			ret);
+		pm_runtime_put_noidle(dev);
+		goto retry;
+	}
+
+	ret = ipa_firmware_load(dev);
+	if (!ret)
+		ret = ipa_setup(ipa);
+
+	pm_runtime_mark_last_busy(dev);
+	(void)pm_runtime_put_autosuspend(dev);
+
+	if (!ret)
+		return;
+
+retry:
+	if (ipa->fw_retries++ < IPA_FW_MAX_RETRIES) {
+		dev_warn(dev,
+			 "GSI firmware load/setup failed (%d), retry %u/%u in %u ms\n",
+			 ret, ipa->fw_retries, IPA_FW_MAX_RETRIES,
+			 IPA_FW_RETRY_DELAY_MS);
+		schedule_delayed_work(&ipa->fw_work,
+				      msecs_to_jiffies(IPA_FW_RETRY_DELAY_MS));
+	} else {
+		dev_err(dev,
+			"giving up loading GSI firmware after %u retries (%d)\n",
+			IPA_FW_MAX_RETRIES, ret);
+	}
+}
+
 static const struct of_device_id ipa_match[] = {
 	{
 		.compatible	= "qcom,msm8998-ipa",
@@ -799,6 +849,8 @@ static int ipa_probe(struct platform_device *pdev)
 
 	ipa_validate_build();
 
+	dev_info(dev, "IPA probe started\n");
+
 	/* Get configuration data early; needed for power initialization */
 	data = of_device_get_match_data(dev);
 	if (!data) {
@@ -815,23 +867,31 @@ static int ipa_probe(struct platform_device *pdev)
 	if (loader == IPA_LOADER_INVALID)
 		return dev_err_probe(dev, -EINVAL,
 				     "invalid qcom,gsi-loader value\n");
-	if (loader == IPA_LOADER_DEFER)
+	if (loader == IPA_LOADER_DEFER) {
+		dev_warn(dev, "probe deferred: waiting for SCM\n");
 		return dev_err_probe(dev, -EPROBE_DEFER,
 				     "waiting for SCM to load GSI firmware\n");
+	}
 
 	/* The IPA interrupt might not be ready when we're probed, so this
 	 * might return -EPROBE_DEFER.
 	 */
 	interrupt = ipa_interrupt_init(pdev);
-	if (IS_ERR(interrupt))
+	if (IS_ERR(interrupt)) {
+		if (PTR_ERR(interrupt) == -EPROBE_DEFER)
+			dev_warn(dev, "probe deferred: interrupt not ready\n");
 		return dev_err_probe(dev, PTR_ERR(interrupt),
 				     "error initializing interrupt\n");
+	}
 
 	/* The clock and interconnects might not be ready when we're probed,
 	 * so this might return -EPROBE_DEFER.
 	 */
 	power = ipa_power_init(dev, data->power_data);
 	if (IS_ERR(power)) {
+		if (PTR_ERR(power) == -EPROBE_DEFER)
+			dev_warn(dev,
+				 "probe deferred: clock/interconnect/QMP not ready\n");
 		ret = dev_err_probe(dev, PTR_ERR(power),
 				    "error initializing power\n");
 		goto err_interrupt_exit;
@@ -848,6 +908,7 @@ static int ipa_probe(struct platform_device *pdev)
 	dev_set_drvdata(dev, ipa);
 	ipa->interrupt = interrupt;
 	ipa->power = power;
+	INIT_DELAYED_WORK(&ipa->fw_work, ipa_firmware_work);
 	ipa->version = data->version;
 	ipa->modem_route_count = data->modem_route_count;
 	init_completion(&ipa->completion);
@@ -880,6 +941,9 @@ static int ipa_probe(struct platform_device *pdev)
 
 	ret = ipa_smp2p_init(ipa, pdev, loader == IPA_LOADER_MODEM);
 	if (ret) {
+		if (ret == -EPROBE_DEFER)
+			dev_warn(dev,
+				 "probe deferred: SMP2P state/IRQ not ready\n");
 		dev_err_probe(dev, ret, "error initializing SMP2P\n");
 		goto err_table_exit;
 	}
@@ -902,10 +966,13 @@ static int ipa_probe(struct platform_device *pdev)
 		goto done;
 
 	if (loader == IPA_LOADER_SELF) {
-		/* The AP is loading GSI firmware; do so now */
-		ret = ipa_firmware_load(dev);
-		if (ret)
-			goto err_deconfig;
+		/* The AP loads GSI firmware, but it may not be reachable
+		 * yet at probe time; do it asynchronously with retries
+		 * and bind now.
+		 */
+		dev_info(dev, "loading GSI firmware asynchronously\n");
+		schedule_delayed_work(&ipa->fw_work, 0);
+		goto done;
 	} /* Otherwise loader == IPA_LOADER_SKIP */
 
 	/* GSI firmware is loaded; proceed to setup */
@@ -962,6 +1029,9 @@ static void ipa_remove(struct platform_device *pdev)
 	 * also ensures a modem-initiated setup that's underway completes.
 	 */
 	ipa_smp2p_irq_disable_setup(ipa);
+
+	/* Stop any pending GSI firmware load/setup work */
+	cancel_delayed_work_sync(&ipa->fw_work);
 
 	ret = pm_runtime_get_sync(dev);
 	if (WARN_ON(ret < 0))
