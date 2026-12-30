@@ -382,7 +382,7 @@ static int ipa_mpm_configure_one(struct ipa *ipa,
  * the LAN TX endpoint that feeds the tethering/rmnet pipes.
  * Runtime PM keeps IPA powered for the channel start commands.
  */
-static int ipa_mpm_gsi_start(struct ipa *ipa, int index)
+static int __maybe_unused ipa_mpm_gsi_start(struct ipa *ipa, int index)
 {
 	static const int lan_tx = IPA_ENDPOINT_AP_LAN_TX;
 	int names[3] = { ipa_mpm_ul_endpoint[index],
@@ -442,7 +442,7 @@ static void ipa_mpm_write_db(u32 addr, u32 wp)
  * unprimed: the first channel started and the modem then failed
  * the remaining START commands with -EIO and dropped signal.
  */
-static void ipa_mpm_ring_doorbells(struct ipa *ipa, int index)
+static void __maybe_unused ipa_mpm_ring_doorbells(struct ipa *ipa, int index)
 {
 	int ul_name = ipa_mpm_ul_endpoint[index];
 	int dl_name = ipa_mpm_dl_endpoint[index];
@@ -509,7 +509,7 @@ static void ipa_mpm_ring_doorbells(struct ipa *ipa, int index)
  * TX/RX and LAN TX endpoints are shared with the rmnet netdev
  * and are never disabled here.
  */
-static void ipa_mpm_gsi_stop(struct ipa *ipa, int index)
+static void __maybe_unused ipa_mpm_gsi_stop(struct ipa *ipa, int index)
 {
 	static const int keep[] = {
 		IPA_ENDPOINT_AP_MODEM_TX,
@@ -583,82 +583,41 @@ static int ipa_mpm_mhi_probe(struct mhi_device *mhi_dev,
 	channel->iova_mapped = !channel->config_error;
 	mutex_unlock(&ipa->mpm.lock);
 
-	/* Remaining stages, each non-fatal and recorded, in vendor
-	 * order: vote PCIe/device clocks on (mhi_sync_get in the
-	 * vendor probe; without it the START command can race PCIe
-	 * LPM and fail with -EIO), start the AP GSI pipes, start the
-	 * remote channels, ring the full initial doorbell sequence,
-	 * then pause the remote channels again.  The vendor driver
-	 * pauses immediately while tethering is still in INIT state
-	 * so the device IPA does not access the host rings before a
-	 * data path is connected; leaving them running dropped the
-	 * modem (signal lost, QMI service gone) and the remaining
-	 * channels failed START with -EIO (remote=started:1/3).
-	 * QMI offload readiness is the APQ modem QMI service state;
-	 * it may arrive after this probe, and mhi_prime_state
-	 * derives it live from ipa->qmi.
+	/* Boot-freeze bisect (aef67e2): the device froze during
+	 * boot with a hang sound after the vote + remote start +
+	 * full doorbell + pause stage was added to this probe.
+	 * The previous build (ed8f632, IOVA + CCA + GSI start +
+	 * partial remote start) booted, and 8b084ee (CCA only)
+	 * booted with signal.  Every wait in the new stage is
+	 * bounded (get_sync, prepare and pause all time out), so
+	 * the freeze is not a stuck wait: it is the hardware
+	 * state the stage leaves behind (device IPA accessing
+	 * the host rings, or a doorbell write) while boot is
+	 * still in progress.
+	 *
+	 * Safe state: keep IOVA mapping and CCA/ECA programming
+	 * (both proven to boot), but do not vote, do not start
+	 * the GSI pipes, do not start/pause the remote channels
+	 * and do not ring any doorbell from probe.  The modem
+	 * and the existing SDX55 MHI rmnet path are left
+	 * completely untouched, so signal and data stay on the
+	 * proven path.  The remote stage will be re-added one
+	 * piece at a time, deferred out of probe, once this
+	 * build is confirmed to boot with signal.
+	 * QMI offload readiness is the APQ modem QMI service
+	 * state; mhi_prime_state derives it live from ipa->qmi.
 	 */
 	{
-		int stage_ret = 0;
-		bool voted = false;
-
-		if (!channel->config_error) {
-			stage_ret = sdx55_mhi_device_get_sync(mhi_dev,
-					MHI_VOTE_BUS | MHI_VOTE_DEVICE);
-			voted = !stage_ret;
-			if (stage_ret)
-				dev_warn(ipa->dev,
-					 "MPM %s PCIe/device vote failed (%d), remote start skipped\n",
-					 id->chan, stage_ret);
-		}
-		if (voted)
-			stage_ret = ipa_mpm_gsi_start(ipa, index);
 		mutex_lock(&ipa->mpm.lock);
-		channel->gsi_started = voted && !stage_ret &&
-				       !channel->config_error;
-		channel->stage_error = stage_ret;
+		channel->gsi_started = false;
+		channel->remote_started = false;
+		channel->remote_paused = false;
+		channel->stage_error = 0;
 		channel->qmi_offload = ipa->qmi.modem_ready;
 		mutex_unlock(&ipa->mpm.lock);
-
-		if (channel->gsi_started) {
-			stage_ret = sdx55_mhi_prepare_for_transfer(mhi_dev);
-			if (stage_ret) {
-				dev_warn(ipa->dev,
-					 "MPM %s remote start failed (%d)\n",
-					 id->chan, stage_ret);
-				/* Clean up the partial start and the GSI
-				 * pipes so the modem and the existing
-				 * rmnet path are left untouched.
-				 */
-				sdx55_mhi_unprepare_from_transfer(mhi_dev);
-				ipa_mpm_gsi_stop(ipa, index);
-				mutex_lock(&ipa->mpm.lock);
-				channel->remote_started = false;
-				channel->remote_paused = false;
-				channel->gsi_started = false;
-				channel->stage_error = stage_ret;
-				mutex_unlock(&ipa->mpm.lock);
-			} else {
-				int pause_ret;
-
-				ipa_mpm_ring_doorbells(ipa, index);
-				pause_ret =
-					sdx55_mhi_pause_transfer(mhi_dev);
-				mutex_lock(&ipa->mpm.lock);
-				channel->remote_started = true;
-				channel->remote_paused = !pause_ret;
-				if (pause_ret)
-					channel->stage_error = pause_ret;
-				mutex_unlock(&ipa->mpm.lock);
-				if (pause_ret)
-					dev_warn(ipa->dev,
-						 "MPM %s remote pause failed (%d)\n",
-						 id->chan, pause_ret);
-			}
-		}
-		if (voted)
-			sdx55_mhi_device_put(mhi_dev,
-					     MHI_VOTE_BUS | MHI_VOTE_DEVICE);
+		dev_info(ipa->dev,
+			 "MPM %s remote stage deferred (boot-freeze bisect), modem untouched\n",
+			 id->chan);
 	}
 
 	dev_info(ipa->dev,
