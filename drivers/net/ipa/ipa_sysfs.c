@@ -207,7 +207,7 @@ mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
 		 * MHIP_1 ready + netdev), teth (MHIP_0 ready).
 		 */
 		{
-			int iova = 0, gsi = 0, remote = 0, stage_error = 0;
+			int iova = 0, gsi = 0, remote = 0, paused = 0, stage_error = 0;
 			bool qmi = ipa->qmi.modem_ready;
 			bool data, teth;
 
@@ -218,6 +218,8 @@ mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
 					gsi++;
 				if (chan[i].remote_started)
 					remote++;
+				if (chan[i].remote_paused)
+					paused++;
 				if (chan[i].stage_error && !stage_error)
 					stage_error = chan[i].stage_error;
 			}
@@ -229,11 +231,12 @@ mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
 			       chan[IPA_MPM_CHAN_MHIP_0].gsi_started;
 
 			len += sysfs_emit_at(buf, len,
-				"iova=mapped:%d/%d%s cca=programmed:%d/5 gsi=started:%d/%d remote=started:%d/%d qmi=offload:%d data=ipa:%d teth=ready:%d",
+				"iova=mapped:%d/%d%s cca=programmed:%d/5 gsi=started:%d/%d remote=started:%d/%d paused:%d/%d qmi=offload:%d data=ipa:%d teth=ready:%d",
 				iova, IPA_MPM_CHAN_COUNT,
 				ipa->mpm.iova_fallback ? "(fallback)" : "",
 				programmed, gsi, IPA_MPM_CHAN_COUNT,
-				remote, IPA_MPM_CHAN_COUNT, qmi, data, teth);
+				remote, IPA_MPM_CHAN_COUNT, paused,
+				IPA_MPM_CHAN_COUNT, qmi, data, teth);
 			if (config_error || stage_error)
 				return len + sysfs_emit_at(buf, len,
 					" error=%d\n",

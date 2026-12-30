@@ -419,50 +419,124 @@ static int ipa_mpm_gsi_start(struct ipa *ipa, int index)
 	return ret;
 }
 
-/* Ring the initial doorbells, vendor sequence: host UL transfer
- * ring and device DL transfer ring write pointers at the last
- * ring element, event ring doorbells outside the ring range so
- * read/write pointers never meet.
+/* Write one doorbell register by physical address. */
+static void ipa_mpm_write_db(u32 addr, u32 wp)
+{
+	void __iomem *db;
+
+	if (!addr)
+		return;
+	db = ioremap(addr, sizeof(u32));
+	if (db) {
+		iowrite32(wp, db);
+		iounmap(db);
+	}
+}
+
+/* Ring the initial doorbells, full vendor sequence: transfer ring
+ * write pointers at the last ring element, event ring doorbells
+ * one element past the ring so read/write pointers never meet.
+ * Both host (AP GSI) and device (modem IPA, via the chdb/erdb
+ * bases) doorbells are rung for each direction.  Ringing only
+ * the two transfer doorbells left the device event rings
+ * unprimed: the first channel started and the modem then failed
+ * the remaining START commands with -EIO and dropped signal.
  */
 static void ipa_mpm_ring_doorbells(struct ipa *ipa, int index)
 {
 	int ul_name = ipa_mpm_ul_endpoint[index];
 	int dl_name = ipa_mpm_dl_endpoint[index];
+	struct ipa_mpm_channel *channel = &ipa->mpm.channel[index];
 
 	if (ul_name >= 0 && ipa->name_map[ul_name]) {
 		struct ipa_endpoint *ep = ipa->name_map[ul_name];
 		struct gsi_channel *ch = &ipa->gsi.channel[ep->channel_id];
-		u32 wp = ipa_mpm_maps[index][0].tre_ring.iova +
-			 (ch->tre_ring.count - 1) *
-				 IPA_MPM_RING_ELEMENT_SIZE;
-		void __iomem *db = ioremap(gsi_channel_doorbell_addr(
-						   &ipa->gsi, ep->channel_id),
-					   sizeof(u32));
+		struct gsi_ring *evt =
+			&ipa->gsi.evt_ring[ch->evt_ring_id].ring;
+		u32 tre = ipa_mpm_maps[index][0].tre_ring.iova;
+		u32 er = ipa_mpm_maps[index][0].evt_ring.iova;
 
-		if (db) {
-			iowrite32(wp, db);
-			iounmap(db);
-		}
+		/* Host UL transfer ring doorbell */
+		ipa_mpm_write_db(gsi_channel_doorbell_addr(&ipa->gsi,
+							   ep->channel_id),
+				 tre + (ch->tre_ring.count - 1) *
+					 IPA_MPM_RING_ELEMENT_SIZE);
+		/* Host UL event ring doorbell */
+		ipa_mpm_write_db(gsi_evt_ring_doorbell_addr(&ipa->gsi,
+							    ch->evt_ring_id),
+				 er + (evt->count + 1) *
+					 IPA_MPM_RING_ELEMENT_SIZE);
+		/* Device UL event ring doorbell */
+		if (ipa->mpm.erdb_base && channel->ul_event_id >= 0)
+			ipa_mpm_write_db(ipa->mpm.erdb_base +
+					 channel->ul_event_id * 8,
+					 tre + (ch->tre_ring.count + 1) *
+						 IPA_MPM_RING_ELEMENT_SIZE);
 	}
-	if (dl_name >= 0 && ipa->mpm.chdb_base) {
+	if (dl_name >= 0 && ipa->name_map[dl_name]) {
 		struct ipa_endpoint *ep = ipa->name_map[dl_name];
 		struct gsi_channel *ch = &ipa->gsi.channel[ep->channel_id];
-		int dl_chan = ipa->mpm.channel[index].dl_chan_id;
-		u32 wp = ipa_mpm_maps[index][1].tre_ring.iova +
-			 (ch->tre_ring.count - 1) *
-				 IPA_MPM_RING_ELEMENT_SIZE;
-		void __iomem *db;
+		struct gsi_ring *evt =
+			&ipa->gsi.evt_ring[ch->evt_ring_id].ring;
+		u32 tre = ipa_mpm_maps[index][1].tre_ring.iova;
+		u32 er = ipa_mpm_maps[index][1].evt_ring.iova;
 
-		if (dl_chan < 0)
-			return;
-		db = ioremap(ipa->mpm.chdb_base + dl_chan * 8, sizeof(u32));
-		if (db) {
-			iowrite32(wp, db);
-			iounmap(db);
-		}
+		/* Device DL transfer ring doorbell */
+		if (ipa->mpm.chdb_base && channel->dl_chan_id >= 0)
+			ipa_mpm_write_db(ipa->mpm.chdb_base +
+					 channel->dl_chan_id * 8,
+					 tre + (ch->tre_ring.count - 1) *
+						 IPA_MPM_RING_ELEMENT_SIZE);
+		/* Device DL event ring doorbell */
+		if (ipa->mpm.erdb_base && channel->dl_event_id >= 0)
+			ipa_mpm_write_db(ipa->mpm.erdb_base +
+					 channel->dl_event_id * 8,
+					 er + (evt->count + 1) *
+						 IPA_MPM_RING_ELEMENT_SIZE);
+		/* Host DL event ring doorbell */
+		ipa_mpm_write_db(gsi_evt_ring_doorbell_addr(&ipa->gsi,
+							    ch->evt_ring_id),
+				 tre + (ch->tre_ring.count + 1) *
+					 IPA_MPM_RING_ELEMENT_SIZE);
 	}
 	dev_info(ipa->dev, "MPM %s initial doorbells rung\n",
 		 ipa_mpm_chan_names[index]);
+}
+
+/* Undo the GSI pipes this manager enabled when the remote start
+ * fails, so a half-started prime channel cannot disturb the
+ * modem or the existing SDX55 MHI rmnet data path.  The modem
+ * TX/RX and LAN TX endpoints are shared with the rmnet netdev
+ * and are never disabled here.
+ */
+static void ipa_mpm_gsi_stop(struct ipa *ipa, int index)
+{
+	static const int keep[] = {
+		IPA_ENDPOINT_AP_MODEM_TX,
+		IPA_ENDPOINT_AP_MODEM_RX,
+		IPA_ENDPOINT_AP_LAN_TX,
+	};
+	int names[2] = { ipa_mpm_ul_endpoint[index],
+			 ipa_mpm_dl_endpoint[index] };
+	int i, j;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		struct ipa_endpoint *ep;
+		bool shared = false;
+
+		if (names[i] < 0)
+			continue;
+		for (j = 0; j < ARRAY_SIZE(keep); j++)
+			if (names[i] == keep[j])
+				shared = true;
+		ep = ipa->name_map[names[i]];
+		if (!ep || shared ||
+		    !test_bit(ep->endpoint_id, ipa->enabled))
+			continue;
+		ipa_endpoint_disable_one(ep);
+		dev_info(ipa->dev, "MPM %s GSI pipe ep=%u stopped\n",
+			 ipa_mpm_chan_names[index], ep->endpoint_id);
+	}
 }
 
 static int ipa_mpm_mhi_probe(struct mhi_device *mhi_dev,
@@ -509,47 +583,93 @@ static int ipa_mpm_mhi_probe(struct mhi_device *mhi_dev,
 	channel->iova_mapped = !channel->config_error;
 	mutex_unlock(&ipa->mpm.lock);
 
-	/* Remaining stages, each non-fatal and recorded.  GSI pipes
-	 * first (vendor order), then remote channel start, then the
-	 * initial doorbells.  QMI offload readiness is the APQ modem
-	 * QMI service state; it may arrive after this probe, and
-	 * mhi_prime_state derives it live from ipa->qmi.
+	/* Remaining stages, each non-fatal and recorded, in vendor
+	 * order: vote PCIe/device clocks on (mhi_sync_get in the
+	 * vendor probe; without it the START command can race PCIe
+	 * LPM and fail with -EIO), start the AP GSI pipes, start the
+	 * remote channels, ring the full initial doorbell sequence,
+	 * then pause the remote channels again.  The vendor driver
+	 * pauses immediately while tethering is still in INIT state
+	 * so the device IPA does not access the host rings before a
+	 * data path is connected; leaving them running dropped the
+	 * modem (signal lost, QMI service gone) and the remaining
+	 * channels failed START with -EIO (remote=started:1/3).
+	 * QMI offload readiness is the APQ modem QMI service state;
+	 * it may arrive after this probe, and mhi_prime_state
+	 * derives it live from ipa->qmi.
 	 */
 	{
 		int stage_ret = 0;
+		bool voted = false;
 
-		if (!channel->config_error)
+		if (!channel->config_error) {
+			stage_ret = sdx55_mhi_device_get_sync(mhi_dev,
+					MHI_VOTE_BUS | MHI_VOTE_DEVICE);
+			voted = !stage_ret;
+			if (stage_ret)
+				dev_warn(ipa->dev,
+					 "MPM %s PCIe/device vote failed (%d), remote start skipped\n",
+					 id->chan, stage_ret);
+		}
+		if (voted)
 			stage_ret = ipa_mpm_gsi_start(ipa, index);
 		mutex_lock(&ipa->mpm.lock);
-		channel->gsi_started = !stage_ret && !channel->config_error;
+		channel->gsi_started = voted && !stage_ret &&
+				       !channel->config_error;
 		channel->stage_error = stage_ret;
 		channel->qmi_offload = ipa->qmi.modem_ready;
 		mutex_unlock(&ipa->mpm.lock);
 
 		if (channel->gsi_started) {
 			stage_ret = sdx55_mhi_prepare_for_transfer(mhi_dev);
-			mutex_lock(&ipa->mpm.lock);
-			channel->remote_started = !stage_ret;
-			if (stage_ret)
-				channel->stage_error = stage_ret;
-			mutex_unlock(&ipa->mpm.lock);
-			if (stage_ret)
+			if (stage_ret) {
 				dev_warn(ipa->dev,
 					 "MPM %s remote start failed (%d)\n",
 					 id->chan, stage_ret);
-			else
+				/* Clean up the partial start and the GSI
+				 * pipes so the modem and the existing
+				 * rmnet path are left untouched.
+				 */
+				sdx55_mhi_unprepare_from_transfer(mhi_dev);
+				ipa_mpm_gsi_stop(ipa, index);
+				mutex_lock(&ipa->mpm.lock);
+				channel->remote_started = false;
+				channel->remote_paused = false;
+				channel->gsi_started = false;
+				channel->stage_error = stage_ret;
+				mutex_unlock(&ipa->mpm.lock);
+			} else {
+				int pause_ret;
+
 				ipa_mpm_ring_doorbells(ipa, index);
+				pause_ret =
+					sdx55_mhi_pause_transfer(mhi_dev);
+				mutex_lock(&ipa->mpm.lock);
+				channel->remote_started = true;
+				channel->remote_paused = !pause_ret;
+				if (pause_ret)
+					channel->stage_error = pause_ret;
+				mutex_unlock(&ipa->mpm.lock);
+				if (pause_ret)
+					dev_warn(ipa->dev,
+						 "MPM %s remote pause failed (%d)\n",
+						 id->chan, pause_ret);
+			}
 		}
+		if (voted)
+			sdx55_mhi_device_put(mhi_dev,
+					     MHI_VOTE_BUS | MHI_VOTE_DEVICE);
 	}
 
 	dev_info(ipa->dev,
-		 "MPM channel %s bound: ul=%d/%d dl=%d/%d cca=%s%s iova=%d gsi=%d remote=%d qmi=%d stage_error=%d\n",
+		 "MPM channel %s bound: ul=%d/%d dl=%d/%d cca=%s%s iova=%d gsi=%d remote=%d paused=%d qmi=%d stage_error=%d\n",
 		 id->chan, mhi_dev->ul_chan_id, mhi_dev->ul_event_id,
 		 mhi_dev->dl_chan_id, mhi_dev->dl_event_id,
 		 ul_cfg ? "ul" : "-",
 		 dl_cfg ? "+dl" : "",
 		 channel->iova_mapped, channel->gsi_started,
-		 channel->remote_started, ipa->qmi.modem_ready,
+		 channel->remote_started, channel->remote_paused,
+		 ipa->qmi.modem_ready,
 		 channel->stage_error);
 
 	return 0;
@@ -588,6 +708,7 @@ static void ipa_mpm_mhi_remove(struct mhi_device *mhi_dev)
 	ipa->mpm.channel[index].iova_mapped = false;
 	ipa->mpm.channel[index].gsi_started = false;
 	ipa->mpm.channel[index].remote_started = false;
+	ipa->mpm.channel[index].remote_paused = false;
 	ipa->mpm.channel[index].qmi_offload = false;
 	mutex_unlock(&ipa->mpm.lock);
 

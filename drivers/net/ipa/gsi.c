@@ -1619,6 +1619,14 @@ u32 gsi_channel_doorbell_addr(struct gsi *gsi, u32 channel_id)
 	return (u32)gsi->phys + reg_n_offset(reg, channel_id);
 }
 
+/* Physical address of an event ring doorbell register (MHI prime) */
+u32 gsi_evt_ring_doorbell_addr(struct gsi *gsi, u32 evt_ring_id)
+{
+	const struct reg *reg = gsi_reg(gsi, EV_CH_E_DOORBELL_0);
+
+	return (u32)gsi->phys + reg_n_offset(reg, evt_ring_id);
+}
+
 /* Consult hardware, move newly completed transactions to completed state */
 void gsi_channel_update(struct gsi_channel *channel)
 {

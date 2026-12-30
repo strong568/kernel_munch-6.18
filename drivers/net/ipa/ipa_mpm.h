@@ -28,6 +28,7 @@ struct ipa_mpm_channel {
 	bool iova_mapped;	/* carved IOVA maps in IPA+PCIe domains */
 	bool gsi_started;	/* AP GSI pipes enabled */
 	bool remote_started;	/* sdx55_mhi_prepare_for_transfer done */
+	bool remote_paused;	/* started, then paused (vendor INIT) */
 	bool qmi_offload;	/* modem QMI service ready (APQ) */
 	int config_error;	/* last CCA/ECA configure errno, or 0 */
 	int stage_error;	/* last IOVA/GSI/remote stage errno, or 0 */

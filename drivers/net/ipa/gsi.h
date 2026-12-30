@@ -193,6 +193,16 @@ u32 gsi_channel_tre_max(struct gsi *gsi, u32 channel_id);
 u32 gsi_channel_doorbell_addr(struct gsi *gsi, u32 channel_id);
 
 /**
+ * gsi_evt_ring_doorbell_addr() - Physical address of an event doorbell
+ * @gsi: GSI pointer
+ * @evt_ring_id: Event ring whose doorbell address is returned
+ *
+ * The MHI prime manager rings this directly when priming the
+ * shared rings, following the vendor initial-doorbell sequence.
+ */
+u32 gsi_evt_ring_doorbell_addr(struct gsi *gsi, u32 evt_ring_id);
+
+/**
  * gsi_channel_start() - Start an allocated GSI channel
  * @gsi:	GSI pointer
  * @channel_id:	Channel to start
