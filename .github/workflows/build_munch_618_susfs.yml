@@ -1107,7 +1107,7 @@ jobs:
                                   break
 
               if not ksu_pkg:
-                  ksu_pkg = {"noroisu": "com.noroi.supermanager", "finasu": "me.yuki.fina"}.get(variant, "me.weishu.kernelsu")
+                  ksu_pkg = ksu_pkg if ksu_pkg and ksu_pkg != "me.weishu.kernelsu" else {"noroisu": "com.noroi.supermanager", "finasu": "me.yuki.fina", "midori-ksu": "com.midori.supermanager"}.get(variant, "me.weishu.kernelsu")
 
               parts = []
               if ksu_ver_tag:
