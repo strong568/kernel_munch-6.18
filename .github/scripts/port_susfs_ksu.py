@@ -719,6 +719,69 @@ def fix_ksud_integration_c(ksu_dir: Path):
     if not p.is_file() or not rej.is_file():
         return
     s = p.read_text(encoding="utf-8", errors="ignore")
+    # Forks diverged in ksu_handle_execveat_ksud() (e.g. extra
+    # ksu_module_blacklist_apply() call) reject the signature-change hunk
+    # while ksud.h/sucompat.c already use the new int/filename form.
+    # Rewrite the old void/path form to the new form, preserving any
+    # extra calls the fork added in the second-stage block.
+    if "void ksu_handle_execveat_ksud(const char *path" in s:
+        span = find_func_span(s, r"^void ksu_handle_execveat_ksud\b")
+        if span:
+            body_old = s[span[0]:span[1]]
+            extra = ""
+            if "ksu_module_blacklist_apply();" in body_old:
+                extra = "                ksu_module_blacklist_apply();\n"
+            new_fn = (
+                "int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,\n"
+                "                             struct user_arg_ptr *argv,\n"
+                "                             struct user_arg_ptr *envp, int *flags)\n"
+                "{\n"
+                "    struct filename *filename;\n"
+                "    static const char app_process[] = \"/system/bin/app_process\";\n"
+                "    static const char system_bin_init[] = \"/system/bin/init\";\n"
+                "\n"
+                "    if (!filename_ptr)\n"
+                "        return 0;\n"
+                "    filename = *filename_ptr;\n"
+                "    if (IS_ERR(filename))\n"
+                "        return 0;\n"
+                "\n"
+                "    if (static_branch_unlikely(&is_init_second_stage_not_executed)) {\n"
+                "        if (unlikely(!memcmp(filename->name, system_bin_init, sizeof(system_bin_init) - 1) && argv)) {\n"
+                "            char buf[16];\n"
+                "            if (check_argv(*argv, 1, \"second_stage\", buf, sizeof(buf))) {\n"
+                "                pr_info(\"/system/bin/init second_stage executed\\n\");\n"
+                "                ksu_preinit_release();\n"
+                "                ksu_selinux_hide_handle_second_stage();\n"
+                "                apply_kernelsu_rules();\n"
+                "                cache_sid();\n"
+                "                setup_ksu_cred();\n"
+                "                ksu_feature_apply_forced();\n"
+                + extra +
+                "                static_branch_disable(&is_init_second_stage_not_executed);\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+                "\n"
+                "    if (static_branch_unlikely(&is_first_zygote)) {\n"
+                "        if (unlikely(!memcmp(filename->name, app_process, sizeof(app_process) - 1) && argv)) {\n"
+                "            char buf[16];\n"
+                "            if (check_argv(*argv, 1, \"-Xzygote\", buf, sizeof(buf))) {\n"
+                "                pr_info(\"exec zygote, /data prepared, second_stage: %d\\n\", !static_key_enabled(&is_init_second_stage_not_executed));\n"
+                "                ksu_preinit_release();\n"
+                "                on_post_fs_data();\n"
+                "                static_branch_disable(&is_first_zygote);\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+                "    return 0;\n"
+                "}"
+            )
+            s = s[:span[0]] + new_fn + s[span[1]:]
+            p.write_text(s, encoding="utf-8")
+            rej.unlink()
+            print(f"[SUSFS-KSU-PORT] Resolved {p} (execveat signature rewrite)")
+            return
     anchor = "    ret = orig_sys_fstat(regs);"
     idx = s.find(anchor)
     if idx >= 0:
