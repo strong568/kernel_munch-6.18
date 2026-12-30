@@ -202,8 +202,11 @@ void gsi_trans_commit(struct gsi_trans *trans, bool ring_db);
  * gsi_trans_commit_wait() - Commit a GSI transaction and wait for it
  *			     to complete
  * @trans:	Transaction to commit
+ *
+ * Return:	0 if the transaction completed, or -ETIMEDOUT if the
+ *		hardware did not complete it in time.
  */
-void gsi_trans_commit_wait(struct gsi_trans *trans);
+int gsi_trans_commit_wait(struct gsi_trans *trans);
 
 /**
  * gsi_trans_read_byte() - Issue a single byte read TRE on a channel

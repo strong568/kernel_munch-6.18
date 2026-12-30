@@ -258,9 +258,7 @@ ipa_filter_reset_table(struct ipa *ipa, bool hashed, bool ipv6, bool modem)
 		ipa_table_reset_add(trans, true, hashed, ipv6, endpoint_id, 1);
 	}
 
-	gsi_trans_commit_wait(trans);
-
-	return 0;
+	return gsi_trans_commit_wait(trans);
 }
 
 /* Theoretically, each filter table could have more filter slots to
@@ -321,9 +319,7 @@ static int ipa_route_reset(struct ipa *ipa, bool modem)
 		ipa_table_reset_add(trans, false, true, true, first, count);
 	}
 
-	gsi_trans_commit_wait(trans);
-
-	return 0;
+	return gsi_trans_commit_wait(trans);
 }
 
 void ipa_table_reset(struct ipa *ipa, bool modem)
@@ -378,9 +374,7 @@ int ipa_table_hash_flush(struct ipa *ipa)
 
 	ipa_cmd_register_write_add(trans, reg_offset(reg), val, val, false);
 
-	gsi_trans_commit_wait(trans);
-
-	return 0;
+	return gsi_trans_commit_wait(trans);
 }
 
 static void ipa_table_init_add(struct gsi_trans *trans, bool filter, bool ipv6)
@@ -479,9 +473,7 @@ int ipa_table_setup(struct ipa *ipa)
 	ipa_table_init_add(trans, true, false);
 	ipa_table_init_add(trans, true, true);
 
-	gsi_trans_commit_wait(trans);
-
-	return 0;
+	return gsi_trans_commit_wait(trans);
 }
 
 /**

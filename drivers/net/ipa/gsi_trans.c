@@ -6,7 +6,10 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/device.h>
 #include <linux/dma-direction.h>
+#include <linux/errno.h>
+#include <linux/jiffies.h>
 #include <linux/refcount.h>
 #include <linux/scatterlist.h>
 #include <linux/types.h>
@@ -609,9 +612,21 @@ void gsi_trans_commit(struct gsi_trans *trans, bool ring_db)
 		gsi_trans_free(trans);
 }
 
+/* Immediate commands complete in well under a millisecond when the
+ * IPA core is running.  Bound the wait so a stalled IPA (e.g. wrong
+ * endpoint/channel data for the SoC, or a core that never came up)
+ * fails setup instead of hanging the caller forever -- on munch
+ * this hung ipa_mem_setup() in the firmware workqueue with
+ * setup_stage=mem_setup and setup_error=0, leaving the command
+ * channel started and cellular data dead.
+ */
+#define GSI_TRANS_WAIT_TIMEOUT_MS	1000
+
 /* Commit a GSI transaction and wait for it to complete */
-void gsi_trans_commit_wait(struct gsi_trans *trans)
+int gsi_trans_commit_wait(struct gsi_trans *trans)
 {
+	int ret = 0;
+
 	if (!trans->used_count)
 		goto out_trans_free;
 
@@ -619,10 +634,23 @@ void gsi_trans_commit_wait(struct gsi_trans *trans)
 
 	__gsi_trans_commit(trans, true);
 
-	wait_for_completion(&trans->completion);
+	if (!wait_for_completion_timeout(&trans->completion,
+					 msecs_to_jiffies(GSI_TRANS_WAIT_TIMEOUT_MS))) {
+		/* The transaction is still owned by the hardware ring;
+		 * dropping our reference is safe (the completion path
+		 * holds the other one and frees it when the channel is
+		 * stopped/cancelled during teardown).
+		 */
+		dev_err(trans->gsi->dev,
+			"GSI transaction on channel %u timed out\n",
+			trans->channel_id);
+		ret = -ETIMEDOUT;
+	}
 
 out_trans_free:
 	gsi_trans_free(trans);
+
+	return ret;
 }
 
 /* Process the completion of a transaction; called while polling */

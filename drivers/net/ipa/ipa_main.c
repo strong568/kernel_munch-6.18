@@ -692,6 +692,23 @@ static void ipa_firmware_work(struct work_struct *work)
 	if (!ret)
 		return;
 
+	/* Only a firmware-load failure is worth retrying (the vendor
+	 * firmware partition may not be mounted yet).  If the firmware
+	 * loaded but setup failed, retrying would re-load the GSI
+	 * firmware and re-run setup every few seconds, repeatedly
+	 * starting GSI channels that overlap the external modem's MHI
+	 * event rings and keeping cellular data dead.  Setup failure
+	 * is terminal until the next boot; teardown in ipa_setup()
+	 * has already stopped the channels and the autosuspend above
+	 * powers the IPA down, leaving the modem data path alone.
+	 */
+	if (ipa->fw_loaded) {
+		dev_err(dev,
+			"IPA setup failed (%d) at %s, not retrying\n",
+			ret, ipa->setup_stage);
+		return;
+	}
+
 retry:
 	if (ipa->fw_retries++ < IPA_FW_MAX_RETRIES) {
 		dev_warn(dev,
