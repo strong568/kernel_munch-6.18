@@ -5,6 +5,7 @@
 
 #include <linux/mutex.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 struct ipa;
 
@@ -44,11 +45,13 @@ struct ipa_mpm_channel {
  * struct ipa_mpm - MHI prime channel manager state
  * @lock: protects the fields below (MHI probe/remove/status vs sysfs)
  * @registered: MHI driver registered with the SDX55 MHI bus
+ * @gsi_work: deferred AP GSI pipe enable (boot-freeze bisect)
  * @channel: per-channel bind state recorded by the MHI callbacks
  */
 struct ipa_mpm {
 	struct mutex lock;
 	bool registered;
+	struct delayed_work gsi_work;
 	struct ipa_mpm_channel channel[IPA_MPM_CHAN_COUNT];
 	/* Vendor ipa-mpm DT resources / carved IOVA allocator */
 	u32 chdb_base;

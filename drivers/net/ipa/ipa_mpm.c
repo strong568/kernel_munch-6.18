@@ -13,9 +13,10 @@
  * doorbells into the carved IOVA window shared by the IPA and
  * PCIe SMMU domains (vendor ipa_mpm_smmu_map sequence), programs
  * their MHI channel and event contexts (CCA/ECA) against the AP
- * GSI endpoint rings, enables the AP GSI pipes, and starts the
- * remote (external modem) channels with
- * sdx55_mhi_prepare_for_transfer().  QMI offload readiness is the
+ * GSI endpoint rings.  The AP GSI pipes are enabled from a
+ * delayed work item, one bisect piece at a time after the
+ * aef67e2 boot freeze; the remote (external modem) channels are
+ * not started yet.  QMI offload readiness is the
  * APQ modem QMI service state (no INIT_DRIVER to an external
  * modem); data/tethering readiness is reported in
  * mhi_prime_state.  Every stage is non-fatal and recorded: a
@@ -382,7 +383,7 @@ static int ipa_mpm_configure_one(struct ipa *ipa,
  * the LAN TX endpoint that feeds the tethering/rmnet pipes.
  * Runtime PM keeps IPA powered for the channel start commands.
  */
-static int __maybe_unused ipa_mpm_gsi_start(struct ipa *ipa, int index)
+static int ipa_mpm_gsi_start(struct ipa *ipa, int index)
 {
 	static const int lan_tx = IPA_ENDPOINT_AP_LAN_TX;
 	int names[3] = { ipa_mpm_ul_endpoint[index],
@@ -539,6 +540,82 @@ static void __maybe_unused ipa_mpm_gsi_stop(struct ipa *ipa, int index)
 	}
 }
 
+/* Deferred GSI stage, first piece re-added after the aef67e2
+ * boot freeze and the 0d8c031 safe build (boot confirmed normal
+ * on device).  Exactly one variable changes in this build: the
+ * AP GSI pipes are enabled, from delayed work well after probe
+ * and boot, instead of from MHI probe.  No PCIe/device vote, no
+ * remote channel start or pause, and no doorbell of any kind:
+ * the modem and the existing SDX55 MHI rmnet path are still not
+ * touched, so if boot, signal or data regress, the GSI pipe
+ * start alone is the suspect; if they stay normal, the next
+ * piece (vote, then remote start, doorbells, pause) can be
+ * added on top, one at a time.
+ */
+#define IPA_MPM_GSI_DELAY_MS	20000
+#define IPA_MPM_GSI_RETRY_MS	5000
+#define IPA_MPM_GSI_MAX_RETRIES	12
+
+static unsigned int ipa_mpm_gsi_retries;
+
+static void ipa_mpm_gsi_work(struct work_struct *work)
+{
+	struct ipa *ipa = ipa_mpm_ipa;
+	int index;
+
+	if (!ipa || ipa->shutting_down)
+		return;
+
+	/* Endpoint enable needs the setup stage (GSI firmware,
+	 * endpoint setup) finished; wait for it, bounded.
+	 */
+	if (!ipa->setup_complete) {
+		if (ipa_mpm_gsi_retries++ < IPA_MPM_GSI_MAX_RETRIES) {
+			dev_info(ipa->dev,
+				 "MPM deferred GSI stage waiting for IPA setup (%u/%d)\n",
+				 ipa_mpm_gsi_retries,
+				 IPA_MPM_GSI_MAX_RETRIES);
+			schedule_delayed_work(&ipa->mpm.gsi_work,
+					      msecs_to_jiffies(IPA_MPM_GSI_RETRY_MS));
+		} else {
+			dev_warn(ipa->dev,
+				 "MPM deferred GSI stage gave up: IPA setup incomplete\n");
+		}
+		return;
+	}
+
+	for (index = 0; index < IPA_MPM_CHAN_COUNT; index++) {
+		struct ipa_mpm_channel *channel = &ipa->mpm.channel[index];
+		bool bound, configured;
+		int ret;
+
+		if (ipa->shutting_down)
+			return;
+
+		mutex_lock(&ipa->mpm.lock);
+		bound = channel->bound;
+		configured = channel->iova_mapped &&
+			     !channel->config_error;
+		mutex_unlock(&ipa->mpm.lock);
+
+		if (!bound || !configured)
+			continue;
+
+		ret = ipa_mpm_gsi_start(ipa, index);
+
+		mutex_lock(&ipa->mpm.lock);
+		channel->gsi_started = !ret;
+		channel->stage_error = ret;
+		channel->qmi_offload = ipa->qmi.modem_ready;
+		mutex_unlock(&ipa->mpm.lock);
+
+		dev_info(ipa->dev,
+			 "MPM %s deferred GSI stage %s (%d), remote untouched\n",
+			 ipa_mpm_chan_names[index],
+			 ret ? "failed" : "done", ret);
+	}
+}
+
 static int ipa_mpm_mhi_probe(struct mhi_device *mhi_dev,
 			     const struct mhi_device_id *id)
 {
@@ -583,27 +660,13 @@ static int ipa_mpm_mhi_probe(struct mhi_device *mhi_dev,
 	channel->iova_mapped = !channel->config_error;
 	mutex_unlock(&ipa->mpm.lock);
 
-	/* Boot-freeze bisect (aef67e2): the device froze during
-	 * boot with a hang sound after the vote + remote start +
-	 * full doorbell + pause stage was added to this probe.
-	 * The previous build (ed8f632, IOVA + CCA + GSI start +
-	 * partial remote start) booted, and 8b084ee (CCA only)
-	 * booted with signal.  Every wait in the new stage is
-	 * bounded (get_sync, prepare and pause all time out), so
-	 * the freeze is not a stuck wait: it is the hardware
-	 * state the stage leaves behind (device IPA accessing
-	 * the host rings, or a doorbell write) while boot is
-	 * still in progress.
-	 *
-	 * Safe state: keep IOVA mapping and CCA/ECA programming
-	 * (both proven to boot), but do not vote, do not start
-	 * the GSI pipes, do not start/pause the remote channels
-	 * and do not ring any doorbell from probe.  The modem
-	 * and the existing SDX55 MHI rmnet path are left
-	 * completely untouched, so signal and data stay on the
-	 * proven path.  The remote stage will be re-added one
-	 * piece at a time, deferred out of probe, once this
-	 * build is confirmed to boot with signal.
+	/* Boot-freeze bisect, next piece: 0d8c031 (IOVA + CCA/ECA
+	 * only, nothing started from probe) is confirmed to boot
+	 * normal on device.  Re-add exactly one piece, deferred
+	 * out of probe: enabling the AP GSI pipes from delayed
+	 * work.  Still no vote, no remote start/pause and no
+	 * doorbell, so the modem stays untouched and a regression
+	 * here isolates the GSI start alone.
 	 * QMI offload readiness is the APQ modem QMI service
 	 * state; mhi_prime_state derives it live from ipa->qmi.
 	 */
@@ -615,8 +678,13 @@ static int ipa_mpm_mhi_probe(struct mhi_device *mhi_dev,
 		channel->stage_error = 0;
 		channel->qmi_offload = ipa->qmi.modem_ready;
 		mutex_unlock(&ipa->mpm.lock);
+		if (!channel->config_error) {
+			ipa_mpm_gsi_retries = 0;
+			mod_delayed_work(system_wq, &ipa->mpm.gsi_work,
+					 msecs_to_jiffies(IPA_MPM_GSI_DELAY_MS));
+		}
 		dev_info(ipa->dev,
-			 "MPM %s remote stage deferred (boot-freeze bisect), modem untouched\n",
+			 "MPM %s deferred GSI stage scheduled, remote untouched\n",
 			 id->chan);
 	}
 
@@ -718,6 +786,7 @@ int ipa_mpm_register(struct ipa *ipa)
 	int i, ret;
 
 	mutex_init(&ipa->mpm.lock);
+	INIT_DELAYED_WORK(&ipa->mpm.gsi_work, ipa_mpm_gsi_work);
 
 	/* Vendor ipa-mpm DT resources: modem doorbell bases and the
 	 * carved IOVA window shared by the IPA and PCIe SMMUs.
@@ -773,6 +842,7 @@ void ipa_mpm_unregister(struct ipa *ipa)
 	if (!ipa->mpm.registered)
 		return;
 
+	cancel_delayed_work_sync(&ipa->mpm.gsi_work);
 	sdx55_mhi_driver_unregister(&ipa_mpm_mhi_driver);
 	ipa->mpm.registered = false;
 	ipa_mpm_ipa = NULL;
