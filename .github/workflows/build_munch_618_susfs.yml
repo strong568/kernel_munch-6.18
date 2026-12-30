@@ -452,7 +452,7 @@ jobs:
               for KEY in defaultManagerPackageName managerPackageName namespace; do
                 for f in "$KSU_GIT/manager/build.gradle.kts" "$KSU_GIT/manager/app/build.gradle.kts" "$KSU_REAL/../manager/build.gradle.kts" "$KSU_REAL/../manager/app/build.gradle.kts"; do
                   [ -f "$f" ] || continue
-                  KSU_MANAGER_PKG=$(grep -h "$KEY" "$f" 2>/dev/null | grep -oE '"[a-z][a-z0-9_.]*\.[a-z0-9_.]+"' | tail -1 | tr -d '"')
+                  KSU_MANAGER_PKG=$(grep -h "$KEY" "$f" 2>/dev/null | grep -oE '"[a-z][a-z0-9_.]*\.[a-z0-9_.]+"' | tail -1 | tr -d '"' || true)
                   [ -n "$KSU_MANAGER_PKG" ] && break 2
                 done
               done
