@@ -744,7 +744,7 @@ static const struct of_device_id ipa_match[] = {
 	},
 	{
 		.compatible	= "qcom,sm8250-ipa",
-		.data		= &ipa_data_v4_5,
+		.data		= &ipa_data_v4_5_apq,
 	},
 	{
 		.compatible	= "qcom,sm6350-ipa",
