@@ -184,14 +184,14 @@ static int ipa_mpm_map_page(struct ipa *ipa, struct mhi_device *mhi_dev,
 
 	if (both && ipa_dom) {
 		ret = iommu_map(ipa_dom, iova, pa, sz,
-				IOMMU_READ | IOMMU_WRITE);
+				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
 		if (ret)
 			return ret;
 		map->mapped_ipa = true;
 	}
 	if (pcie_dom) {
 		ret = iommu_map(pcie_dom, iova, pa, sz,
-				IOMMU_READ | IOMMU_WRITE);
+				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
 		if (ret) {
 			if (map->mapped_ipa)
 				iommu_unmap(ipa_dom, iova, sz);
