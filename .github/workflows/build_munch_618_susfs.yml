@@ -441,9 +441,9 @@ jobs:
         run: |
           KSU_DIR=$(readlink -f drivers/kernelsu 2>/dev/null || echo drivers/kernelsu)
           echo "=== KSU Kbuild (log gốc) ==="; grep -nE "KSU_VERSION|KSU_MANAGER_PACKAGE" "$KSU_DIR/Kbuild" 2>/dev/null || true; echo "=== hết log gốc ==="
-          VER=$(grep -oE 'KSU_VERSION[[:space:]]*:?=[[:space:]]*[0-9]+' "$KSU_DIR/Kbuild" 2>/dev/null | grep -oE '[0-9]+$' | head -1); [ -z "$VER" ] && VER=unknown
+          VER=$(grep -oE 'KSU_VERSION[[:space:]]*:?=[[:space:]]*[0-9]+' "$KSU_DIR/Kbuild" 2>/dev/null | grep -oE '[0-9]+$' | head -1); if [ -z "$VER" ] || [ "$VER" -lt 1000 ] 2>/dev/null; then BASE=$(grep -oE "expr [0-9]+ \+" "$KSU_DIR/Kbuild" | grep -oE "[0-9]+" | head -1); CNT=$(git -C "$KSU_DIR" rev-list --count HEAD 2>/dev/null); [ -n "$BASE" ] && [ -n "$CNT" ] && VER=$((BASE+CNT)) || VER=unknown; fi
           TAG=$(grep -oE 'KSU_VERSION_TAG[[:space:]]*:?=[[:space:]]*v?[0-9][0-9A-Za-z._-]*' "$KSU_DIR/Kbuild" 2>/dev/null | sed -E 's/.*=[[:space:]]*//' | head -1); [ -z "$TAG" ] && TAG=unknown
-          PKG=$(grep -rhoE 'KSU_MANAGER_PACKAGE[^"]*"[^"]+"' "$KSU_DIR" 2>/dev/null | grep -oE '"[a-z][a-z0-9_.]+"' | head -1 | tr -d '"'); [ -z "$PKG" ] && PKG="me.weishu.kernelsu"
+          PKG=$(grep -rhoE 'KSU_MANAGER_PACKAGE[^"]*"[^"]+"' "$KSU_DIR" 2>/dev/null | grep -oE '"[a-z][a-z0-9_.]+"' | head -1 | tr -d '"'); case "${{ matrix.ksu_variant }}" in noroisu) PKG="com.noroi.supermanager";; esac; [ -z "$PKG" ] && PKG="me.weishu.kernelsu"
           case "${{ matrix.ksu_variant }}" in
             keep-intree|ksu-next) NAME="KernelSU-Next Manager" ;;
             sukisu-ultra) NAME="SukiSU-Ultra Manager" ;;
