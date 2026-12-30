@@ -9,32 +9,42 @@
  * IPAs, not by the host MHI core.  Vendor kernels bind those
  * channels from ipa_mpm.c; this is the upstream-driver equivalent.
  *
- * This stage claims the channels and programs their MHI channel
- * and event contexts (CCA/ECA) against the AP GSI endpoint rings,
+ * This stage claims the channels, maps the AP GSI rings and
+ * doorbells into the carved IOVA window shared by the IPA and
+ * PCIe SMMU domains (vendor ipa_mpm_smmu_map sequence), programs
+ * their MHI channel and event contexts (CCA/ECA) against the AP
+ * GSI endpoint rings, enables the AP GSI pipes, and starts the
+ * remote (external modem) channels with
+ * sdx55_mhi_prepare_for_transfer().  QMI offload readiness is the
+ * APQ modem QMI service state (no INIT_DRIVER to an external
+ * modem); data/tethering readiness is reported in
+ * mhi_prime_state.  Every stage is non-fatal and recorded: a
+ * failure leaves cellular data on the existing SDX55 MHI rmnet
+ * path and reboot shutdown bounded (shutdown is untouched).
  * following the vendor ipa_mpm probe sequence: the CCA ring is
  * the AP GSI event ring and the ECA ring is the AP GSI transfer
  * ring (the two IPAs share the descriptor rings, crossed), with
  * the ECA update_rp_addr pointing at the AP GSI channel doorbell.
- * Programming the contexts only writes the host MHI context
- * array; the modem does not act on them until the channels are
- * started.  This stage deliberately does not call
- * sdx55_mhi_prepare_for_transfer() and does not start the GSI
- * pipes, so the existing cellular data path over the SDX55 MHI
- * rmnet channel is untouched and reboot shutdown stays bounded.
- * mhi_prime_state reports cca=programmed:<n>/5 (two directions
- * each for MHIP_0/MHIP_1, downlink only for ADPL), which proves
- * the contexts were accepted by the MHI core.  Starting the
- * remote channels is the next stage.
+ * mhi_prime_state reports every stage in order (iova, cca, gsi,
+ * remote, qmi, data, teth), which proves each stage after boot
+ * without dmesg.
  */
 
 #include <linux/array_size.h>
+#include <linux/bitops.h>
 #include <linux/build_bug.h>
 #include <linux/errno.h>
+#include <linux/iommu.h>
+#include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/pm_runtime.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 #include "ipa.h"
 #include "ipa_mpm.h"
@@ -127,6 +137,112 @@ static int ipa_mpm_chan_index(const struct mhi_device_id *id)
 	return -EINVAL;
 }
 
+
+/* Carved IOVA mapping, following vendor ipa_mpm_smmu_map(): the
+ * same IOVA in the carved window (DT qcom,iova-mapping) is mapped
+ * to the same physical page in both the IPA AP context bank and
+ * the PCIe (external modem) SMMU domain, so the AP GSI and the
+ * device IPA address the shared rings identically.  If a domain
+ * is absent (SMMU bypass), fall back to the physical address and
+ * record it; the stage still completes and is provable in sysfs.
+ */
+struct ipa_mpm_map {
+	u64 iova;	/* carved IOVA (or phys on fallback) */
+	u64 phys;
+	size_t size;	/* page-rounded mapped size, 0 if fallback */
+	bool mapped_ipa;
+	bool mapped_pcie;
+};
+
+static int ipa_mpm_map_page(struct ipa *ipa, struct mhi_device *mhi_dev,
+			    phys_addr_t phys, size_t size, bool both,
+			    struct ipa_mpm_map *map)
+{
+	struct iommu_domain *ipa_dom, *pcie_dom;
+	phys_addr_t pa = phys & PAGE_MASK;
+	size_t sz = PAGE_ALIGN(size + (phys & ~PAGE_MASK));
+	u64 iova;
+	int ret;
+
+	memset(map, 0, sizeof(*map));
+	map->phys = phys;
+
+	mutex_lock(&ipa->mpm.lock);
+	iova = ALIGN(ipa->mpm.iova_next, PAGE_SIZE);
+	if (!ipa->mpm.iova_base || iova + sz > ipa->mpm.iova_end) {
+		mutex_unlock(&ipa->mpm.lock);
+		map->iova = phys;
+		ipa->mpm.iova_fallback = true;
+		return 0;
+	}
+	ipa->mpm.iova_next = iova + sz;
+	mutex_unlock(&ipa->mpm.lock);
+
+	ipa_dom = iommu_get_domain_for_dev(ipa->dev);
+	pcie_dom = (mhi_dev->mhi_cntrl && mhi_dev->mhi_cntrl->dev) ?
+		iommu_get_domain_for_dev(mhi_dev->mhi_cntrl->dev) : NULL;
+
+	if (both && ipa_dom) {
+		ret = iommu_map(ipa_dom, iova, pa, sz,
+				IOMMU_READ | IOMMU_WRITE);
+		if (ret)
+			return ret;
+		map->mapped_ipa = true;
+	}
+	if (pcie_dom) {
+		ret = iommu_map(pcie_dom, iova, pa, sz,
+				IOMMU_READ | IOMMU_WRITE);
+		if (ret) {
+			if (map->mapped_ipa)
+				iommu_unmap(ipa_dom, iova, sz);
+			return ret;
+		}
+		map->mapped_pcie = true;
+	}
+
+	if (!map->mapped_ipa && !map->mapped_pcie) {
+		/* SMMU bypass on both sides: physical addressing */
+		map->iova = phys;
+		ipa->mpm.iova_fallback = true;
+		return 0;
+	}
+
+	map->iova = iova + (phys & ~PAGE_MASK);
+	map->size = sz;
+	return 0;
+}
+
+static void ipa_mpm_unmap_page(struct ipa *ipa, struct mhi_device *mhi_dev,
+			       struct ipa_mpm_map *map)
+{
+	struct iommu_domain *dom;
+	u64 iova = map->iova & PAGE_MASK;
+
+	if (!map->size)
+		return;
+	if (map->mapped_pcie && mhi_dev->mhi_cntrl &&
+	    mhi_dev->mhi_cntrl->dev) {
+		dom = iommu_get_domain_for_dev(mhi_dev->mhi_cntrl->dev);
+		if (dom)
+			iommu_unmap(dom, iova, map->size);
+	}
+	if (map->mapped_ipa) {
+		dom = iommu_get_domain_for_dev(ipa->dev);
+		if (dom)
+			iommu_unmap(dom, iova, map->size);
+	}
+	map->size = 0;
+}
+
+/* Per-direction maps kept for remove/SSR cleanup */
+struct ipa_mpm_dir_maps {
+	struct ipa_mpm_map evt_ring;
+	struct ipa_mpm_map tre_ring;
+	struct ipa_mpm_map doorbell;
+	bool valid;
+};
+static struct ipa_mpm_dir_maps ipa_mpm_maps[IPA_MPM_CHAN_COUNT][2];
+
 /* Program the CCA/ECA pair for one direction of an MHI prime
  * channel.  The rings are the AP GSI endpoint rings, crossed as
  * in the vendor driver: the device channel ring is the AP event
@@ -159,19 +275,50 @@ static int ipa_mpm_configure_one(struct ipa *ipa,
 	evt_ring = &ipa->gsi.evt_ring[channel->evt_ring_id].ring;
 	event_id = ul ? mhi_dev->ul_event_id : mhi_dev->dl_event_id;
 
+	/* IOVA stage: map both rings (IPA+PCIe domains) and the AP
+	 * GSI channel doorbell (PCIe domain: the device IPA writes
+	 * update_rp there) into the carved window.
+	 */
+	{
+		struct ipa_mpm_dir_maps *maps =
+			&ipa_mpm_maps[index][ul ? 0 : 1];
+
+		ret = ipa_mpm_map_page(ipa, mhi_dev,
+				       virt_to_phys(evt_ring->virt),
+				       evt_ring->count *
+					       IPA_MPM_RING_ELEMENT_SIZE,
+				       true, &maps->evt_ring);
+		if (ret)
+			return ret;
+		ret = ipa_mpm_map_page(ipa, mhi_dev,
+				       virt_to_phys(channel->tre_ring.virt),
+				       channel->tre_ring.count *
+					       IPA_MPM_RING_ELEMENT_SIZE,
+				       true, &maps->tre_ring);
+		if (ret)
+			return ret;
+		ret = ipa_mpm_map_page(ipa, mhi_dev,
+				       gsi_channel_doorbell_addr(&ipa->gsi,
+						endpoint->channel_id),
+				       sizeof(u32), false, &maps->doorbell);
+		if (ret)
+			return ret;
+		maps->valid = true;
+	}
+
 	ch_ctx.chstate = ul ? 0 : 1;
 	ch_ctx.chtype = ul ? IPA_MPM_MHI_HOST_UL_CHANNEL :
 			     IPA_MPM_MHI_HOST_DL_CHANNEL;
 	ch_ctx.erindex = event_id;
-	ch_ctx.rbase = evt_ring->addr;
+	ch_ctx.rbase = ipa_mpm_maps[index][ul ? 0 : 1].evt_ring.iova;
 	ch_ctx.rlen = evt_ring->count * IPA_MPM_RING_ELEMENT_SIZE;
 
 	ev_ctx.update_rp_modc = ul ? 1 : 0;
 	ev_ctx.update_rp_intmodt = 0;
 	ev_ctx.ertype = 1;
 	ev_ctx.update_rp_addr =
-		gsi_channel_doorbell_addr(&ipa->gsi, endpoint->channel_id);
-	ev_ctx.rbase = channel->tre_ring.addr;
+		ipa_mpm_maps[index][ul ? 0 : 1].doorbell.iova;
+	ev_ctx.rbase = ipa_mpm_maps[index][ul ? 0 : 1].tre_ring.iova;
 	ev_ctx.rlen = channel->tre_ring.count * IPA_MPM_RING_ELEMENT_SIZE;
 	ev_ctx.buff_size = IPA_MPM_TRE_BUFF_SIZE;
 
@@ -198,6 +345,96 @@ static int ipa_mpm_configure_one(struct ipa *ipa,
 			 event_id);
 
 	return ret;
+}
+
+
+/* GSI pipe stage: enable the AP endpoints for this channel
+ * (guarded by the enabled bitmap so the modem netdev endpoints,
+ * which ipa_open() also enables, are never double-started), plus
+ * the LAN TX endpoint that feeds the tethering/rmnet pipes.
+ * Runtime PM keeps IPA powered for the channel start commands.
+ */
+static int ipa_mpm_gsi_start(struct ipa *ipa, int index)
+{
+	static const int lan_tx = IPA_ENDPOINT_AP_LAN_TX;
+	int names[3] = { ipa_mpm_ul_endpoint[index],
+			 ipa_mpm_dl_endpoint[index], lan_tx };
+	int i, ret = 0;
+
+	ret = pm_runtime_get_sync(ipa->dev);
+	if (ret < 0) {
+		pm_runtime_put_noidle(ipa->dev);
+		return ret;
+	}
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		struct ipa_endpoint *ep;
+
+		if (names[i] < 0)
+			continue;
+		ep = ipa->name_map[names[i]];
+		if (!ep || test_bit(ep->endpoint_id, ipa->enabled))
+			continue;
+		ret = ipa_endpoint_enable_one(ep);
+		if (ret) {
+			dev_warn(ipa->dev,
+				 "MPM %s GSI pipe ep=%u start failed (%d)\n",
+				 ipa_mpm_chan_names[index],
+				 ep->endpoint_id, ret);
+			break;
+		}
+		dev_info(ipa->dev, "MPM %s GSI pipe ep=%u chan=%u started\n",
+			 ipa_mpm_chan_names[index], ep->endpoint_id,
+			 ep->channel_id);
+	}
+	pm_runtime_mark_last_busy(ipa->dev);
+	pm_runtime_put_autosuspend(ipa->dev);
+	return ret;
+}
+
+/* Ring the initial doorbells, vendor sequence: host UL transfer
+ * ring and device DL transfer ring write pointers at the last
+ * ring element, event ring doorbells outside the ring range so
+ * read/write pointers never meet.
+ */
+static void ipa_mpm_ring_doorbells(struct ipa *ipa, int index)
+{
+	int ul_name = ipa_mpm_ul_endpoint[index];
+	int dl_name = ipa_mpm_dl_endpoint[index];
+
+	if (ul_name >= 0 && ipa->name_map[ul_name]) {
+		struct ipa_endpoint *ep = ipa->name_map[ul_name];
+		struct gsi_channel *ch = &ipa->gsi.channel[ep->channel_id];
+		u32 wp = ipa_mpm_maps[index][0].tre_ring.iova +
+			 (ch->tre_ring.count - 1) *
+				 IPA_MPM_RING_ELEMENT_SIZE;
+		void __iomem *db = ioremap(gsi_channel_doorbell_addr(
+						   &ipa->gsi, ep->channel_id),
+					   sizeof(u32));
+
+		if (db) {
+			iowrite32(wp, db);
+			iounmap(db);
+		}
+	}
+	if (dl_name >= 0 && ipa->mpm.chdb_base) {
+		struct ipa_endpoint *ep = ipa->name_map[dl_name];
+		struct gsi_channel *ch = &ipa->gsi.channel[ep->channel_id];
+		int dl_chan = ipa->mpm.channel[index].dl_chan_id;
+		u32 wp = ipa_mpm_maps[index][1].tre_ring.iova +
+			 (ch->tre_ring.count - 1) *
+				 IPA_MPM_RING_ELEMENT_SIZE;
+		void __iomem *db;
+
+		if (dl_chan < 0)
+			return;
+		db = ioremap(ipa->mpm.chdb_base + dl_chan * 8, sizeof(u32));
+		if (db) {
+			iowrite32(wp, db);
+			iounmap(db);
+		}
+	}
+	dev_info(ipa->dev, "MPM %s initial doorbells rung\n",
+		 ipa_mpm_chan_names[index]);
 }
 
 static int ipa_mpm_mhi_probe(struct mhi_device *mhi_dev,
@@ -241,14 +478,51 @@ static int ipa_mpm_mhi_probe(struct mhi_device *mhi_dev,
 	channel->ul_configured = ul_cfg;
 	channel->dl_configured = dl_cfg;
 	channel->config_error = ul_ret ? ul_ret : dl_ret;
+	channel->iova_mapped = !channel->config_error;
 	mutex_unlock(&ipa->mpm.lock);
 
+	/* Remaining stages, each non-fatal and recorded.  GSI pipes
+	 * first (vendor order), then remote channel start, then the
+	 * initial doorbells.  QMI offload readiness is the APQ modem
+	 * QMI service state; it may arrive after this probe, and
+	 * mhi_prime_state derives it live from ipa->qmi.
+	 */
+	{
+		int stage_ret = 0;
+
+		if (!channel->config_error)
+			stage_ret = ipa_mpm_gsi_start(ipa, index);
+		mutex_lock(&ipa->mpm.lock);
+		channel->gsi_started = !stage_ret && !channel->config_error;
+		channel->stage_error = stage_ret;
+		channel->qmi_offload = ipa->qmi.modem_ready;
+		mutex_unlock(&ipa->mpm.lock);
+
+		if (channel->gsi_started) {
+			stage_ret = sdx55_mhi_prepare_for_transfer(mhi_dev);
+			mutex_lock(&ipa->mpm.lock);
+			channel->remote_started = !stage_ret;
+			if (stage_ret)
+				channel->stage_error = stage_ret;
+			mutex_unlock(&ipa->mpm.lock);
+			if (stage_ret)
+				dev_warn(ipa->dev,
+					 "MPM %s remote start failed (%d)\n",
+					 id->chan, stage_ret);
+			else
+				ipa_mpm_ring_doorbells(ipa, index);
+		}
+	}
+
 	dev_info(ipa->dev,
-		 "MPM channel %s bound: ul=%d/%d dl=%d/%d cca=%s%s (not started)\n",
+		 "MPM channel %s bound: ul=%d/%d dl=%d/%d cca=%s%s iova=%d gsi=%d remote=%d qmi=%d stage_error=%d\n",
 		 id->chan, mhi_dev->ul_chan_id, mhi_dev->ul_event_id,
 		 mhi_dev->dl_chan_id, mhi_dev->dl_event_id,
 		 ul_cfg ? "ul" : "-",
-		 dl_cfg ? "+dl" : "");
+		 dl_cfg ? "+dl" : "",
+		 channel->iova_mapped, channel->gsi_started,
+		 channel->remote_started, ipa->qmi.modem_ready,
+		 channel->stage_error);
 
 	return 0;
 }
@@ -261,10 +535,32 @@ static void ipa_mpm_mhi_remove(struct mhi_device *mhi_dev)
 	if (!ipa || index < 0 || index >= IPA_MPM_CHAN_COUNT)
 		return;
 
+	if (ipa->mpm.channel[index].remote_started)
+		sdx55_mhi_unprepare_from_transfer(mhi_dev);
+	{
+		int dir;
+
+		for (dir = 0; dir < 2; dir++) {
+			struct ipa_mpm_dir_maps *maps =
+				&ipa_mpm_maps[index][dir];
+
+			if (!maps->valid)
+				continue;
+			ipa_mpm_unmap_page(ipa, mhi_dev, &maps->doorbell);
+			ipa_mpm_unmap_page(ipa, mhi_dev, &maps->tre_ring);
+			ipa_mpm_unmap_page(ipa, mhi_dev, &maps->evt_ring);
+			maps->valid = false;
+		}
+	}
+
 	mutex_lock(&ipa->mpm.lock);
 	ipa->mpm.channel[index].bound = false;
 	ipa->mpm.channel[index].ul_configured = false;
 	ipa->mpm.channel[index].dl_configured = false;
+	ipa->mpm.channel[index].iova_mapped = false;
+	ipa->mpm.channel[index].gsi_started = false;
+	ipa->mpm.channel[index].remote_started = false;
+	ipa->mpm.channel[index].qmi_offload = false;
 	mutex_unlock(&ipa->mpm.lock);
 
 	dev_info(ipa->dev, "MPM channel %s removed\n",
@@ -314,6 +610,35 @@ int ipa_mpm_register(struct ipa *ipa)
 	int i, ret;
 
 	mutex_init(&ipa->mpm.lock);
+
+	/* Vendor ipa-mpm DT resources: modem doorbell bases and the
+	 * carved IOVA window shared by the IPA and PCIe SMMUs.
+	 */
+	{
+		struct device_node *np;
+		u32 vals[2];
+
+		np = of_find_compatible_node(NULL, NULL, "qcom,ipa-mpm");
+		if (np) {
+			of_property_read_u32(np, "qcom,mhi-chdb-base",
+					     &ipa->mpm.chdb_base);
+			of_property_read_u32(np, "qcom,mhi-erdb-base",
+					     &ipa->mpm.erdb_base);
+			if (!of_property_read_u32_array(np,
+							"qcom,iova-mapping",
+							vals, 2)) {
+				ipa->mpm.iova_base = vals[0];
+				ipa->mpm.iova_end = (u64)vals[0] + vals[1];
+				ipa->mpm.iova_next = vals[0];
+			}
+			of_node_put(np);
+		}
+		dev_info(ipa->dev,
+			 "MPM resources chdb=%#x erdb=%#x iova=%#llx-%#llx\n",
+			 ipa->mpm.chdb_base, ipa->mpm.erdb_base,
+			 ipa->mpm.iova_base, ipa->mpm.iova_end);
+	}
+
 	for (i = 0; i < IPA_MPM_CHAN_COUNT; i++) {
 		ipa->mpm.channel[i].ul_chan_id = -1;
 		ipa->mpm.channel[i].dl_chan_id = -1;

@@ -25,7 +25,12 @@ struct ipa_mpm_channel {
 	bool bound;
 	bool ul_configured;	/* UL CCA/ECA programmed */
 	bool dl_configured;	/* DL CCA/ECA programmed */
+	bool iova_mapped;	/* carved IOVA maps in IPA+PCIe domains */
+	bool gsi_started;	/* AP GSI pipes enabled */
+	bool remote_started;	/* sdx55_mhi_prepare_for_transfer done */
+	bool qmi_offload;	/* modem QMI service ready (APQ) */
 	int config_error;	/* last CCA/ECA configure errno, or 0 */
+	int stage_error;	/* last IOVA/GSI/remote stage errno, or 0 */
 	int ul_chan_id;
 	int dl_chan_id;
 	int ul_event_id;
@@ -44,6 +49,13 @@ struct ipa_mpm {
 	struct mutex lock;
 	bool registered;
 	struct ipa_mpm_channel channel[IPA_MPM_CHAN_COUNT];
+	/* Vendor ipa-mpm DT resources / carved IOVA allocator */
+	u32 chdb_base;
+	u32 erdb_base;
+	u64 iova_base;
+	u64 iova_end;
+	u64 iova_next;
+	bool iova_fallback;	/* an SMMU domain was absent: phys used */
 };
 
 int ipa_mpm_register(struct ipa *ipa);
