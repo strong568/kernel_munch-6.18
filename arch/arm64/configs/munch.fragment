@@ -571,3 +571,6 @@ CONFIG_QCOM_FSA4480_I2C=y
 # only activates at runtime on the MIUI/HyperOS flash variant
 # (e404_args=dtbo_oem), inert on AOSP/CLO.
 CONFIG_MILLET=y
+
+# IPA/GSI (upstream drivers/net/ipa, IPA v4.5 on SM8250)
+CONFIG_QCOM_IPA=y
