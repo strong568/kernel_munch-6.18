@@ -8,6 +8,7 @@
 #include <linux/types.h>
 
 #include "ipa.h"
+#include "ipa_endpoint.h"
 #include "ipa_sysfs.h"
 #include "ipa_version.h"
 
@@ -130,6 +131,34 @@ qmi_modem_ready_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(qmi_modem_ready);
 
+static ssize_t
+mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
+		     char *buf)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+	struct ipa_endpoint *rmnet_tx = ipa->name_map[IPA_ENDPOINT_AP_MODEM_TX];
+	struct ipa_endpoint *rmnet_rx = ipa->name_map[IPA_ENDPOINT_AP_MODEM_RX];
+	struct ipa_endpoint *teth_tx =
+		ipa->name_map[IPA_ENDPOINT_AP_MHI_PRIME_TETH_TX];
+	struct ipa_endpoint *teth_rx =
+		ipa->name_map[IPA_ENDPOINT_AP_MHI_PRIME_TETH_RX];
+	struct ipa_endpoint *dpl_tx =
+		ipa->name_map[IPA_ENDPOINT_AP_MHI_PRIME_DPL_TX];
+
+	if (!teth_tx || !teth_rx || !dpl_tx)
+		return sysfs_emit(buf, "none\n");
+
+	/* Endpoints defined; MHI prime channel manager not yet bound. */
+	return sysfs_emit(buf,
+		"endpoints-defined rmnet=%u/%u,%u/%u teth=%u/%u,%u/%u dpl=%u/%u mpm=pending\n",
+		rmnet_tx->endpoint_id, rmnet_tx->channel_id,
+		rmnet_rx->endpoint_id, rmnet_rx->channel_id,
+		teth_tx->endpoint_id, teth_tx->channel_id,
+		teth_rx->endpoint_id, teth_rx->channel_id,
+		dpl_tx->endpoint_id, dpl_tx->channel_id);
+}
+static DEVICE_ATTR_RO(mhi_prime_state);
+
 static struct attribute *ipa_attrs[] = {
 	&dev_attr_version.attr,
 	&dev_attr_setup_state.attr,
@@ -139,6 +168,7 @@ static struct attribute *ipa_attrs[] = {
 	&dev_attr_fw_retries.attr,
 	&dev_attr_modem_netdev.attr,
 	&dev_attr_qmi_modem_ready.attr,
+	&dev_attr_mhi_prime_state.attr,
 	NULL
 };
 
@@ -220,10 +250,18 @@ static ssize_t endpoint_id_attr_show(struct device *dev,
 
 ENDPOINT_ID_ATTR(modem_rx, IPA_ENDPOINT_AP_MODEM_RX);
 ENDPOINT_ID_ATTR(modem_tx, IPA_ENDPOINT_AP_MODEM_TX);
+ENDPOINT_ID_ATTR(lan_tx, IPA_ENDPOINT_AP_LAN_TX);
+ENDPOINT_ID_ATTR(mhi_prime_teth_tx, IPA_ENDPOINT_AP_MHI_PRIME_TETH_TX);
+ENDPOINT_ID_ATTR(mhi_prime_teth_rx, IPA_ENDPOINT_AP_MHI_PRIME_TETH_RX);
+ENDPOINT_ID_ATTR(mhi_prime_dpl_tx, IPA_ENDPOINT_AP_MHI_PRIME_DPL_TX);
 
 static struct attribute *ipa_endpoint_id_attrs[] = {
 	&dev_attr_endpoint_id_modem_rx.attr.attr,
 	&dev_attr_endpoint_id_modem_tx.attr.attr,
+	&dev_attr_endpoint_id_lan_tx.attr.attr,
+	&dev_attr_endpoint_id_mhi_prime_teth_tx.attr.attr,
+	&dev_attr_endpoint_id_mhi_prime_teth_rx.attr.attr,
+	&dev_attr_endpoint_id_mhi_prime_dpl_tx.attr.attr,
 	NULL
 };
 

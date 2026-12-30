@@ -104,11 +104,11 @@ static const struct ipa_gsi_endpoint_data ipa_gsi_endpoint_data[] = {
 			},
 		},
 	},
-	/* Vendor MHI_PRIME_TETH_PROD */
+	/* Vendor MHI_PRIME_RMNET_PROD: AP rmnet -> external modem IPA */
 	[IPA_ENDPOINT_AP_MODEM_TX] = {
 		.ee_id		= GSI_EE_AP,
-		.channel_id	= 7,
-		.endpoint_id	= 2,
+		.channel_id	= 11,
+		.endpoint_id	= 4,
 		.toward_ipa	= true,
 		.channel = {
 			.tre_count	= 512,
@@ -123,18 +123,18 @@ static const struct ipa_gsi_endpoint_data ipa_gsi_endpoint_data[] = {
 				.qmap		= true,
 				.status_enable	= true,
 				.tx = {
-					.seq_type = IPA_SEQ_2_PASS_SKIP_LAST_UC,
+					.seq_type = IPA_SEQ_DMA,
 					.status_endpoint =
 						IPA_ENDPOINT_AP_MODEM_RX,
 				},
 			},
 		},
 	},
-	/* Vendor MHI_PRIME_TETH_CONS */
+	/* Vendor MHI_PRIME_RMNET_CONS: external modem IPA -> AP rmnet */
 	[IPA_ENDPOINT_AP_MODEM_RX] = {
 		.ee_id		= GSI_EE_AP,
-		.channel_id	= 6,
-		.endpoint_id	= 28,
+		.channel_id	= 17,
+		.endpoint_id	= 17,
 		.toward_ipa	= false,
 		.channel = {
 			.tre_count	= 256,
@@ -152,6 +152,106 @@ static const struct ipa_gsi_endpoint_data ipa_gsi_endpoint_data[] = {
 					.buffer_size	= 8192,
 					.aggr_time_limit = 500,
 					.aggr_close_eof	= true,
+				},
+			},
+		},
+	},
+
+	/* Vendor APPS_LAN_PROD */
+	[IPA_ENDPOINT_AP_LAN_TX] = {
+		.ee_id		= GSI_EE_AP,
+		.channel_id	= 4,
+		.endpoint_id	= 11,
+		.toward_ipa	= true,
+		.channel = {
+			.tre_count	= 256,
+			.event_count	= 256,
+			.tlv_count	= 8,
+		},
+		.endpoint = {
+			.filter_support	= true,
+			.config = {
+				.resource_group	= IPA_RSRC_GROUP_SRC_UL_DL,
+				.checksum	= true,
+				.qmap		= true,
+				.status_enable	= true,
+				.tx = {
+					.seq_type = IPA_SEQ_2_PASS_SKIP_LAST_UC,
+					.status_endpoint = IPA_ENDPOINT_AP_LAN_RX,
+				},
+			},
+		},
+	},
+	/* Vendor MHI_PRIME_TETH_PROD: tethering UL toward modem IPA */
+	[IPA_ENDPOINT_AP_MHI_PRIME_TETH_TX] = {
+		.ee_id		= GSI_EE_AP,
+		.channel_id	= 7,
+		.endpoint_id	= 2,
+		.toward_ipa	= true,
+		.channel = {
+			.tre_count	= 512,
+			.event_count	= 512,
+			.tlv_count	= 8,
+		},
+		.endpoint = {
+			.filter_support	= true,
+			.config = {
+				.resource_group	= IPA_RSRC_GROUP_SRC_UL_DL,
+				.checksum	= true,
+				.qmap		= true,
+				.status_enable	= true,
+				.tx = {
+					.seq_type = IPA_SEQ_2_PASS_SKIP_LAST_UC,
+					.status_endpoint =
+						IPA_ENDPOINT_AP_MHI_PRIME_TETH_RX,
+				},
+			},
+		},
+	},
+	/* Vendor MHI_PRIME_TETH_CONS: tethering DL from modem IPA */
+	[IPA_ENDPOINT_AP_MHI_PRIME_TETH_RX] = {
+		.ee_id		= GSI_EE_AP,
+		.channel_id	= 6,
+		.endpoint_id	= 28,
+		.toward_ipa	= false,
+		.channel = {
+			.tre_count	= 256,
+			.event_count	= 256,
+			.tlv_count	= 8,
+		},
+		.endpoint = {
+			.config = {
+				.resource_group	= IPA_RSRC_GROUP_DST_UL_DL_DPL,
+				.checksum	= true,
+				.qmap		= true,
+				.aggregation	= true,
+				.status_enable	= true,
+				.rx = {
+					.buffer_size	= 8192,
+					.aggr_time_limit = 500,
+					.aggr_close_eof	= true,
+				},
+			},
+		},
+	},
+	/* Vendor MHI_PRIME_DPL_PROD */
+	[IPA_ENDPOINT_AP_MHI_PRIME_DPL_TX] = {
+		.ee_id		= GSI_EE_AP,
+		.channel_id	= 2,
+		.endpoint_id	= 3,
+		.toward_ipa	= true,
+		.channel = {
+			.tre_count	= 256,
+			.event_count	= 256,
+			.tlv_count	= 8,
+		},
+		.endpoint = {
+			.config = {
+				.resource_group	= IPA_RSRC_GROUP_SRC_UL_DL,
+				.dma_mode	= true,
+				.dma_endpoint	= IPA_ENDPOINT_AP_LAN_RX,
+				.tx = {
+					.seq_type = IPA_SEQ_DMA,
 				},
 			},
 		},

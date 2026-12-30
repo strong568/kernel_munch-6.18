@@ -2744,6 +2744,18 @@
 			status = "okay";
 		};
 
+		/* Vendor kona MHI prime manager resources (doorbells are in
+		 * the external modem MHI MMIO space over PCIe).  No driver
+		 * binds this yet; it records the values the manager needs.
+		 */
+		ipa_mpm: ipa-mpm {
+			compatible = "qcom,ipa-mpm";
+			qcom,mhi-chdb-base = <0x64300300>;
+			qcom,mhi-erdb-base = <0x64300700>;
+			qcom,iova-mapping = <0x10000000 0x0fffffff>;
+			status = "okay";
+		};
+
 		tcsr_mutex: hwlock@1f40000 {
 			compatible = "qcom,tcsr-mutex";
 			reg = <0x0 0x01f40000 0x0 0x40000>;
