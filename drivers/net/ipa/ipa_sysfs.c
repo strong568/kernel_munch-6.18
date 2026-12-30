@@ -120,6 +120,16 @@ modem_netdev_show(struct device *dev, struct device_attribute *attr, char *buf)
 }
 static DEVICE_ATTR_RO(modem_netdev);
 
+static ssize_t
+qmi_modem_ready_show(struct device *dev, struct device_attribute *attr,
+		     char *buf)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", ipa->qmi.modem_ready);
+}
+static DEVICE_ATTR_RO(qmi_modem_ready);
+
 static struct attribute *ipa_attrs[] = {
 	&dev_attr_version.attr,
 	&dev_attr_setup_state.attr,
@@ -128,6 +138,7 @@ static struct attribute *ipa_attrs[] = {
 	&dev_attr_fw_loaded.attr,
 	&dev_attr_fw_retries.attr,
 	&dev_attr_modem_netdev.attr,
+	&dev_attr_qmi_modem_ready.attr,
 	NULL
 };
 

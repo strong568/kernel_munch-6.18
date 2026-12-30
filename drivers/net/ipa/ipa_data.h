@@ -226,6 +226,7 @@ struct ipa_power_data {
  * @resource_data:	IPA resource configuration data
  * @mem_data:		IPA memory region data
  * @power_data:		IPA power data
+ * @apq:		APQ platform: external modem, no INIT_DRIVER handshake
  */
 struct ipa_data {
 	enum ipa_version version;
@@ -238,6 +239,7 @@ struct ipa_data {
 	const struct ipa_resource_data *resource_data;
 	const struct ipa_mem_data *mem_data;
 	const struct ipa_power_data *power_data;
+	bool apq;
 };
 
 extern const struct ipa_data ipa_data_v3_1;

@@ -76,6 +76,7 @@ struct ipa_smp2p;
  * @fw_work:		Deferred GSI firmware load/setup work (self loader)
  * @fw_retries:		GSI firmware load retry count
  * @shutting_down:	System shutdown in progress; do not start new work
+ * @apq:		APQ platform with external modem (no INIT_DRIVER)
  */
 struct ipa {
 	struct gsi gsi;
@@ -143,6 +144,7 @@ struct ipa {
 	struct delayed_work fw_work;
 	unsigned int fw_retries;
 	bool shutting_down;
+	bool apq;
 };
 
 /**

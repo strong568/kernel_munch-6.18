@@ -955,6 +955,7 @@ static int ipa_probe(struct platform_device *pdev)
 	INIT_DELAYED_WORK(&ipa->fw_work, ipa_firmware_work);
 	ipa->version = data->version;
 	ipa->modem_route_count = data->modem_route_count;
+	ipa->apq = data->apq;
 	init_completion(&ipa->completion);
 	ipa->setup_stage = "probe";
 

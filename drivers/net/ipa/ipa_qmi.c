@@ -20,7 +20,11 @@
  * both sides know when everything is ready to begin operating.  The AP
  * driver (this code) uses two QMI handles (endpoints) for this; a client
  * using a service on the modem, and server to service modem requests (and
- * to supply an indication message from the AP).  Once the handshake is
+ * to supply an indication message from the AP).  APQ platforms with an
+ * external modem are the exception: the modem owns its IPA, the AP
+ * registers no server and sends no INIT_DRIVER request (the vendor
+ * driver does the same); the modem QMI service appearing is itself
+ * the readiness signal.  Once the handshake is
  * complete, the AP and modem may begin IPA operation.  This occurs
  * only when the AP IPA driver, modem IPA driver, and IPA microcontroller
  * are ready.
@@ -448,20 +452,57 @@ static int
 ipa_client_new_server(struct qmi_handle *qmi, struct qmi_service *svc)
 {
 	struct ipa_qmi *ipa_qmi;
+	struct ipa *ipa;
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
+	ipa = container_of(ipa_qmi, struct ipa, qmi);
 
 	ipa_qmi->modem_sq.sq_family = AF_QIPCRTR;
 	ipa_qmi->modem_sq.sq_node = svc->node;
 	ipa_qmi->modem_sq.sq_port = svc->port;
+
+	if (ipa->apq) {
+		/* External modem: it never answers INIT_DRIVER (its own
+		 * IPA is already initialized on the modem SoC), so do not
+		 * send one and wait out the 60s timeout.  The service
+		 * appearing means the modem side is ready; the AP loaded
+		 * the GSI firmware itself, so the uc is ready too.
+		 */
+		dev_info(ipa->dev,
+			 "modem QMI service available (APQ, no INIT_DRIVER)\n");
+		ipa_qmi->uc_ready = true;
+		ipa_qmi->modem_ready = true;
+		ipa_qmi_ready(ipa_qmi);
+		return 0;
+	}
 
 	schedule_work(&ipa_qmi->init_driver_work);
 
 	return 0;
 }
 
+/* The modem QMI service went away (modem shutdown or crash). */
+static void
+ipa_client_del_server(struct qmi_handle *qmi, struct qmi_service *svc)
+{
+	struct ipa_qmi *ipa_qmi;
+	struct ipa *ipa;
+
+	ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
+	ipa = container_of(ipa_qmi, struct ipa, qmi);
+
+	memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
+	ipa_qmi->modem_ready = false;
+	ipa_qmi->indication_requested = false;
+	ipa_qmi->indication_sent = false;
+
+	if (ipa->apq)
+		ipa_modem_stop(ipa);
+}
+
 static const struct qmi_ops ipa_client_ops = {
 	.new_server	= ipa_client_new_server,
+	.del_server	= ipa_client_del_server,
 };
 
 /* Set up for QMI message exchange */
@@ -470,7 +511,8 @@ int ipa_qmi_setup(struct ipa *ipa)
 	struct ipa_qmi *ipa_qmi = &ipa->qmi;
 	int ret;
 
-	ipa_qmi->initial_boot = true;
+	/* APQ has no indication handshake to wait for */
+	ipa_qmi->initial_boot = !ipa->apq;
 
 	/* The server handle is used to handle the DRIVER_INIT_COMPLETE
 	 * request on the first modem boot.  It also receives the
@@ -478,16 +520,25 @@ int ipa_qmi_setup(struct ipa *ipa)
 	 * subsequent boots.  The INIT_COMPLETE indication message is
 	 * sent over the server handle if requested.
 	 */
-	ret = qmi_handle_init(&ipa_qmi->server_handle,
-			      IPA_QMI_SERVER_MAX_RCV_SZ, &ipa_server_ops,
-			      ipa_server_msg_handlers);
-	if (ret)
-		return ret;
+	/* APQ: client only, like the vendor driver.  Registering the
+	 * host service would claim instance 1 that belongs to the
+	 * external modem's own IPA stack.
+	 */
+	if (!ipa->apq) {
+		ret = qmi_handle_init(&ipa_qmi->server_handle,
+				      IPA_QMI_SERVER_MAX_RCV_SZ,
+				      &ipa_server_ops,
+				      ipa_server_msg_handlers);
+		if (ret)
+			return ret;
 
-	ret = qmi_add_server(&ipa_qmi->server_handle, IPA_HOST_SERVICE_SVC_ID,
-			     IPA_HOST_SVC_VERS, IPA_HOST_SERVICE_INS_ID);
-	if (ret)
-		goto err_server_handle_release;
+		ret = qmi_add_server(&ipa_qmi->server_handle,
+				     IPA_HOST_SERVICE_SVC_ID,
+				     IPA_HOST_SVC_VERS,
+				     IPA_HOST_SERVICE_INS_ID);
+		if (ret)
+			goto err_server_handle_release;
+	}
 
 	/* The client handle is only used for sending an INIT_DRIVER request
 	 * to the modem, and receiving its response message.
@@ -513,9 +564,12 @@ err_client_handle_release:
 	qmi_handle_release(&ipa_qmi->client_handle);
 	memset(&ipa_qmi->client_handle, 0, sizeof(ipa_qmi->client_handle));
 err_server_handle_release:
-	/* Releasing the handle also removes registered services */
-	qmi_handle_release(&ipa_qmi->server_handle);
-	memset(&ipa_qmi->server_handle, 0, sizeof(ipa_qmi->server_handle));
+	if (!ipa->apq) {
+		/* Releasing the handle also removes registered services */
+		qmi_handle_release(&ipa_qmi->server_handle);
+		memset(&ipa_qmi->server_handle, 0,
+		       sizeof(ipa_qmi->server_handle));
+	}
 
 	return ret;
 }
@@ -528,6 +582,9 @@ void ipa_qmi_teardown(struct ipa *ipa)
 	qmi_handle_release(&ipa->qmi.client_handle);
 	memset(&ipa->qmi.client_handle, 0, sizeof(ipa->qmi.client_handle));
 
-	qmi_handle_release(&ipa->qmi.server_handle);
-	memset(&ipa->qmi.server_handle, 0, sizeof(ipa->qmi.server_handle));
+	if (!ipa->apq) {
+		qmi_handle_release(&ipa->qmi.server_handle);
+		memset(&ipa->qmi.server_handle, 0,
+		       sizeof(ipa->qmi.server_handle));
+	}
 }

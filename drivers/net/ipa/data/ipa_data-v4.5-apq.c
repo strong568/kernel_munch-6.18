@@ -439,4 +439,5 @@ const struct ipa_data ipa_data_v4_5_apq = {
 	.resource_data		= &ipa_resource_data,
 	.mem_data		= &ipa_mem_data,
 	.power_data		= &ipa_power_data,
+	.apq			= true,
 };
