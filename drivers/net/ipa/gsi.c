@@ -1611,6 +1611,14 @@ void gsi_channel_doorbell(struct gsi_channel *channel)
 	iowrite32(val, gsi->virt + reg_n_offset(reg, channel_id));
 }
 
+/* Physical address of a channel doorbell register (for MHI prime ECA) */
+u32 gsi_channel_doorbell_addr(struct gsi *gsi, u32 channel_id)
+{
+	const struct reg *reg = gsi_reg(gsi, CH_C_DOORBELL_0);
+
+	return (u32)gsi->phys + reg_n_offset(reg, channel_id);
+}
+
 /* Consult hardware, move newly completed transactions to completed state */
 void gsi_channel_update(struct gsi_channel *channel)
 {

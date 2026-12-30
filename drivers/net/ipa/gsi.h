@@ -137,6 +137,7 @@ struct gsi {
 	struct device *dev;		/* Same as IPA device */
 	enum ipa_version version;
 	void __iomem *virt;		/* I/O mapped registers */
+	phys_addr_t phys;		/* physical base of register range */
 	const struct regs *regs;
 
 	u32 irq;
@@ -179,6 +180,17 @@ void gsi_teardown(struct gsi *gsi);
  * Return:	 The maximum number of TREs outstanding on the channel
  */
 u32 gsi_channel_tre_max(struct gsi *gsi, u32 channel_id);
+
+/**
+ * gsi_channel_doorbell_addr() - Physical address of a channel doorbell
+ * @gsi: GSI pointer
+ * @channel_id: Channel whose doorbell address is returned
+ *
+ * The MHI prime manager hands this address to the external modem
+ * in the ECA update_rp_addr field, so the modem IPA can ring the
+ * AP GSI channel doorbell over PCIe.
+ */
+u32 gsi_channel_doorbell_addr(struct gsi *gsi, u32 channel_id);
 
 /**
  * gsi_channel_start() - Start an allocated GSI channel

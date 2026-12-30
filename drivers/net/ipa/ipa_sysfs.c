@@ -149,14 +149,16 @@ mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
 		return sysfs_emit(buf, "none\n");
 
 	/* Endpoints defined; report how many MHI prime offload
-	 * channels the MPM has claimed from the external modem and
-	 * the channel/event ids it recorded for each.  The channels
-	 * are bound, not started: no CCA/ECA programming yet.
+	 * channels the MPM has claimed from the external modem, the
+	 * channel/event ids it recorded for each, and how many of
+	 * the five directions (UL+DL for MHIP_0/MHIP_1, DL only for
+	 * ADPL) have CCA/ECA contexts programmed.  The channels are
+	 * configured, not started.
 	 */
 	{
 		struct ipa_mpm_channel chan[IPA_MPM_CHAN_COUNT];
 		bool registered;
-		int bound = 0, i, len;
+		int bound = 0, programmed = 0, config_error = 0, i, len;
 
 		mutex_lock(&ipa->mpm.lock);
 		registered = ipa->mpm.registered;
@@ -164,6 +166,12 @@ mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
 			chan[i] = ipa->mpm.channel[i];
 			if (chan[i].bound)
 				bound++;
+			if (chan[i].ul_configured)
+				programmed++;
+			if (chan[i].dl_configured)
+				programmed++;
+			if (chan[i].config_error && !config_error)
+				config_error = chan[i].config_error;
 		}
 		mutex_unlock(&ipa->mpm.lock);
 
@@ -177,8 +185,8 @@ mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
 		if (!registered)
 			return len + sysfs_emit_at(buf, len, "mpm=pending\n");
 
-		return len + sysfs_emit_at(buf, len,
-			"mpm=bound:%d/%d mhip0=%d/%d,%d/%d mhip1=%d/%d,%d/%d adpl=%d/%d,%d/%d\n",
+		len += sysfs_emit_at(buf, len,
+			"mpm=bound:%d/%d mhip0=%d/%d,%d/%d mhip1=%d/%d,%d/%d adpl=%d/%d,%d/%d ",
 			bound, IPA_MPM_CHAN_COUNT,
 			chan[IPA_MPM_CHAN_MHIP_0].ul_chan_id,
 			chan[IPA_MPM_CHAN_MHIP_0].ul_event_id,
@@ -192,6 +200,14 @@ mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
 			chan[IPA_MPM_CHAN_ADPL].ul_event_id,
 			chan[IPA_MPM_CHAN_ADPL].dl_chan_id,
 			chan[IPA_MPM_CHAN_ADPL].dl_event_id);
+
+		if (config_error)
+			return len + sysfs_emit_at(buf, len,
+				"cca=programmed:%d/5 error=%d\n",
+				programmed, config_error);
+
+		return len + sysfs_emit_at(buf, len,
+			"cca=programmed:%d/5\n", programmed);
 	}
 }
 static DEVICE_ATTR_RO(mhi_prime_state);

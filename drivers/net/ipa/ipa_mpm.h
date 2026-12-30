@@ -23,6 +23,9 @@ enum ipa_mpm_chan {
 
 struct ipa_mpm_channel {
 	bool bound;
+	bool ul_configured;	/* UL CCA/ECA programmed */
+	bool dl_configured;	/* DL CCA/ECA programmed */
+	int config_error;	/* last CCA/ECA configure errno, or 0 */
 	int ul_chan_id;
 	int dl_chan_id;
 	int ul_event_id;
