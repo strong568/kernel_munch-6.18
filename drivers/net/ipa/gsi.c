@@ -8,6 +8,7 @@
 #include <linux/bug.h>
 #include <linux/completion.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/platform_device.h>
@@ -806,7 +807,16 @@ static struct gsi_trans *gsi_channel_trans_last(struct gsi_channel *channel)
 	return trans;
 }
 
-/* Wait for transaction activity on a channel to complete */
+/* Wait for transaction activity on a channel to complete.  Bound the
+ * wait: a stalled channel (e.g. IPA core never came up, or the modem
+ * side is gone) must not hang channel stop/suspend/remove forever.
+ * Dropping our reference on timeout is safe, as in
+ * gsi_trans_commit_wait(): the completion path holds the other
+ * reference and frees the transaction when it eventually completes
+ * or is cancelled.
+ */
+#define GSI_QUIESCE_TIMEOUT_MS	1000
+
 static void gsi_channel_trans_quiesce(struct gsi_channel *channel)
 {
 	struct gsi_trans *trans;
@@ -814,7 +824,11 @@ static void gsi_channel_trans_quiesce(struct gsi_channel *channel)
 	/* Get the last transaction, and wait for it to complete */
 	trans = gsi_channel_trans_last(channel);
 	if (trans) {
-		wait_for_completion(&trans->completion);
+		if (!wait_for_completion_timeout(&trans->completion,
+				msecs_to_jiffies(GSI_QUIESCE_TIMEOUT_MS)))
+			dev_err(channel->gsi->dev,
+				"channel %u quiesce timed out\n",
+				gsi_channel_id(channel));
 		gsi_trans_free(trans);
 	}
 }

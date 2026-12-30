@@ -641,9 +641,7 @@ int ipa_endpoint_modem_exception_reset_all(struct ipa *ipa)
 	if (ret)
 		return ret;
 
-	ipa_cmd_pipeline_clear_wait(ipa);
-
-	return 0;
+	return ipa_cmd_pipeline_clear_wait(ipa);
 }
 
 static void ipa_endpoint_init_cfg(struct ipa_endpoint *endpoint)

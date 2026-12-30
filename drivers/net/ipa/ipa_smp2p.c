@@ -326,6 +326,25 @@ void ipa_smp2p_exit(struct ipa *ipa)
 	kfree(smp2p);
 }
 
+/* System shutdown: stop SMP2P interrupts without waiting for any
+ * running handler (the setup-ready handler runs ipa_setup(), which
+ * must never be able to block reboot), and tell the modem the IPA
+ * power state so it does not poll the valid bit forever.
+ */
+void ipa_smp2p_shutdown(struct ipa *ipa)
+{
+	struct ipa_smp2p *smp2p = ipa->smp2p;
+
+	if (!smp2p)
+		return;
+
+	disable_irq_nosync(smp2p->clock_query_irq);
+	if (smp2p->setup_ready_irq)
+		disable_irq_nosync(smp2p->setup_ready_irq);
+
+	ipa_smp2p_notify(smp2p);
+}
+
 void ipa_smp2p_irq_disable_setup(struct ipa *ipa)
 {
 	struct ipa_smp2p *smp2p = ipa->smp2p;

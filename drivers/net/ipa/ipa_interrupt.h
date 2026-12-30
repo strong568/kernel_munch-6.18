@@ -78,6 +78,16 @@ void ipa_interrupt_irq_enable(struct ipa *ipa);
 void ipa_interrupt_irq_disable(struct ipa *ipa);
 
 /**
+ * ipa_interrupt_irq_disable_nosync() - Disable IPA interrupts, no wait
+ * @ipa:	IPA pointer
+ *
+ * Like ipa_interrupt_irq_disable() but does not wait for a running
+ * handler to finish.  For system shutdown, where waiting could block
+ * reboot forever if a handler is stuck.
+ */
+void ipa_interrupt_irq_disable_nosync(struct ipa *ipa);
+
+/**
  * ipa_interrupt_config() - Configure IPA interrupts
  * @ipa:	IPA pointer
  *

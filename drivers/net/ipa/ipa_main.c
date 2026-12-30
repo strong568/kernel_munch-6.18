@@ -667,6 +667,9 @@ static void ipa_firmware_work(struct work_struct *work)
 	struct device *dev = ipa->dev;
 	int ret;
 
+	if (ipa->shutting_down)
+		return;
+
 	ret = pm_runtime_get_sync(dev);
 	if (ret < 0) {
 		dev_err(dev, "error %d getting power for firmware load\n",
@@ -710,6 +713,8 @@ static void ipa_firmware_work(struct work_struct *work)
 	}
 
 retry:
+	if (ipa->shutting_down)
+		return;
 	if (ipa->fw_retries++ < IPA_FW_MAX_RETRIES) {
 		dev_warn(dev,
 			 "GSI firmware load/setup failed (%d), retry %u/%u in %u ms\n",
@@ -1115,6 +1120,35 @@ out_power_put:
 	dev_info(dev, "IPA driver removed");
 }
 
+/* System shutdown (reboot/poweroff) must never block.  The full
+ * ipa_remove() teardown can wait indefinitely on this hardware:
+ * cancel_delayed_work_sync() waits for the firmware work, which was
+ * observed hung in ipa_mem_setup() on munch (setup_stage=mem_setup,
+ * setup_error=0) -- reboot then never reached the restart handler,
+ * the display went blank/black, and only a forced power-button press
+ * recovered the phone.  Modem stop/teardown have similar unbounded
+ * waits (channel quiesce, pipeline clear).  So shutdown here is
+ * deliberately minimal and bounded: stop new work, mask interrupts
+ * without waiting for handlers, notify the modem of the power state,
+ * and let the SoC reset clear the hardware.  Nothing is freed; the
+ * kernel is going away.
+ */
+static void ipa_shutdown(struct platform_device *pdev)
+{
+	struct ipa *ipa = dev_get_drvdata(&pdev->dev);
+
+	ipa->shutting_down = true;
+
+	/* Async cancel only: never wait for a possibly hung work item */
+	cancel_delayed_work(&ipa->fw_work);
+
+	ipa_smp2p_shutdown(ipa);
+	ipa_interrupt_irq_disable_nosync(ipa);
+
+	dev_info(ipa->dev, "IPA shutdown (setup_stage=%s)\n",
+		 ipa->setup_stage);
+}
+
 static const struct attribute_group *ipa_attribute_groups[] = {
 	&ipa_attribute_group,
 	&ipa_feature_attribute_group,
@@ -1126,7 +1160,7 @@ static const struct attribute_group *ipa_attribute_groups[] = {
 static struct platform_driver ipa_driver = {
 	.probe		= ipa_probe,
 	.remove		= ipa_remove,
-	.shutdown	= ipa_remove,
+	.shutdown	= ipa_shutdown,
 	.driver	= {
 		.name		= "ipa",
 		.pm		= &ipa_pm_ops,

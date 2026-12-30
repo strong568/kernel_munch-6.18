@@ -183,6 +183,11 @@ void ipa_interrupt_irq_disable(struct ipa *ipa)
 	disable_irq(ipa->interrupt->irq);
 }
 
+void ipa_interrupt_irq_disable_nosync(struct ipa *ipa)
+{
+	disable_irq_nosync(ipa->interrupt->irq);
+}
+
 void ipa_interrupt_irq_enable(struct ipa *ipa)
 {
 	enable_irq(ipa->interrupt->irq);

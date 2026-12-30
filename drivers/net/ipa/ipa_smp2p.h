@@ -38,6 +38,16 @@ void ipa_smp2p_exit(struct ipa *ipa);
 void ipa_smp2p_irq_disable_setup(struct ipa *ipa);
 
 /**
+ * ipa_smp2p_shutdown() - Quiesce SMP2P for system shutdown
+ * @ipa:	IPA pointer
+ *
+ * Disable the SMP2P interrupts without waiting for running handlers
+ * and notify the modem of the IPA power state.  Bounded; safe to call
+ * from the platform shutdown callback.
+ */
+void ipa_smp2p_shutdown(struct ipa *ipa);
+
+/**
  * ipa_smp2p_notify_reset() - Reset modem notification state
  * @ipa:	IPA pointer
  *

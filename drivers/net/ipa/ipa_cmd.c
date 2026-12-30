@@ -6,7 +6,9 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/completion.h>
 #include <linux/device.h>
+#include <linux/jiffies.h>
 #include <linux/dma-direction.h>
 #include <linux/types.h>
 
@@ -614,9 +616,20 @@ u32 ipa_cmd_pipeline_clear_count(void)
 	return 4;
 }
 
-void ipa_cmd_pipeline_clear_wait(struct ipa *ipa)
+/* Bound the wait: if the IPA pipeline never drains (stalled core),
+ * report it instead of hanging the caller forever.
+ */
+#define IPA_PIPELINE_CLEAR_TIMEOUT_MS	1000
+
+int ipa_cmd_pipeline_clear_wait(struct ipa *ipa)
 {
-	wait_for_completion(&ipa->completion);
+	if (!wait_for_completion_timeout(&ipa->completion,
+			msecs_to_jiffies(IPA_PIPELINE_CLEAR_TIMEOUT_MS))) {
+		dev_err(ipa->dev, "pipeline clear timed out\n");
+		return -ETIMEDOUT;
+	}
+
+	return 0;
 }
 
 /* Allocate a transaction for the command TX endpoint */
