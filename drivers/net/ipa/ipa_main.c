@@ -24,6 +24,7 @@
 #include "ipa_interrupt.h"
 #include "ipa_mem.h"
 #include "ipa_modem.h"
+#include "ipa_mpm.h"
 #include "ipa_power.h"
 #include "ipa_reg.h"
 #include "ipa_resource.h"
@@ -1006,6 +1007,18 @@ static int ipa_probe(struct platform_device *pdev)
 	ipa->setup_stage = "initialized";
 	dev_info(dev, "IPA driver initialized");
 
+	/* APQ: claim the MHI prime offload channels from the external
+	 * modem.  Non-fatal: cellular data runs over the SDX55 MHI
+	 * rmnet channel whether or not the manager binds.
+	 */
+	if (ipa->apq) {
+		ret = ipa_mpm_register(ipa);
+		if (ret)
+			dev_warn(dev,
+				 "MPM channel manager not registered (%d)\n",
+				 ret);
+	}
+
 	/* If the modem is loading GSI firmware, it will trigger a call to
 	 * ipa_setup() when it has finished.  In that case we're done here.
 	 */
@@ -1071,6 +1084,8 @@ static void ipa_remove(struct platform_device *pdev)
 
 	power = ipa->power;
 	interrupt = ipa->interrupt;
+
+	ipa_mpm_unregister(ipa);
 
 	/* Prevent the modem from triggering a call to ipa_setup().  This
 	 * also ensures a modem-initiated setup that's underway completes.

@@ -148,14 +148,51 @@ mhi_prime_state_show(struct device *dev, struct device_attribute *attr,
 	if (!teth_tx || !teth_rx || !dpl_tx)
 		return sysfs_emit(buf, "none\n");
 
-	/* Endpoints defined; MHI prime channel manager not yet bound. */
-	return sysfs_emit(buf,
-		"endpoints-defined rmnet=%u/%u,%u/%u teth=%u/%u,%u/%u dpl=%u/%u mpm=pending\n",
-		rmnet_tx->endpoint_id, rmnet_tx->channel_id,
-		rmnet_rx->endpoint_id, rmnet_rx->channel_id,
-		teth_tx->endpoint_id, teth_tx->channel_id,
-		teth_rx->endpoint_id, teth_rx->channel_id,
-		dpl_tx->endpoint_id, dpl_tx->channel_id);
+	/* Endpoints defined; report how many MHI prime offload
+	 * channels the MPM has claimed from the external modem and
+	 * the channel/event ids it recorded for each.  The channels
+	 * are bound, not started: no CCA/ECA programming yet.
+	 */
+	{
+		struct ipa_mpm_channel chan[IPA_MPM_CHAN_COUNT];
+		bool registered;
+		int bound = 0, i, len;
+
+		mutex_lock(&ipa->mpm.lock);
+		registered = ipa->mpm.registered;
+		for (i = 0; i < IPA_MPM_CHAN_COUNT; i++) {
+			chan[i] = ipa->mpm.channel[i];
+			if (chan[i].bound)
+				bound++;
+		}
+		mutex_unlock(&ipa->mpm.lock);
+
+		len = sysfs_emit(buf,
+			"endpoints-defined rmnet=%u/%u,%u/%u teth=%u/%u,%u/%u dpl=%u/%u ",
+			rmnet_tx->endpoint_id, rmnet_tx->channel_id,
+			rmnet_rx->endpoint_id, rmnet_rx->channel_id,
+			teth_tx->endpoint_id, teth_tx->channel_id,
+			teth_rx->endpoint_id, teth_rx->channel_id,
+			dpl_tx->endpoint_id, dpl_tx->channel_id);
+		if (!registered)
+			return len + sysfs_emit_at(buf, len, "mpm=pending\n");
+
+		return len + sysfs_emit_at(buf, len,
+			"mpm=bound:%d/%d mhip0=%d/%d,%d/%d mhip1=%d/%d,%d/%d adpl=%d/%d,%d/%d\n",
+			bound, IPA_MPM_CHAN_COUNT,
+			chan[IPA_MPM_CHAN_MHIP_0].ul_chan_id,
+			chan[IPA_MPM_CHAN_MHIP_0].ul_event_id,
+			chan[IPA_MPM_CHAN_MHIP_0].dl_chan_id,
+			chan[IPA_MPM_CHAN_MHIP_0].dl_event_id,
+			chan[IPA_MPM_CHAN_MHIP_1].ul_chan_id,
+			chan[IPA_MPM_CHAN_MHIP_1].ul_event_id,
+			chan[IPA_MPM_CHAN_MHIP_1].dl_chan_id,
+			chan[IPA_MPM_CHAN_MHIP_1].dl_event_id,
+			chan[IPA_MPM_CHAN_ADPL].ul_chan_id,
+			chan[IPA_MPM_CHAN_ADPL].ul_event_id,
+			chan[IPA_MPM_CHAN_ADPL].dl_chan_id,
+			chan[IPA_MPM_CHAN_ADPL].dl_event_id);
+	}
 }
 static DEVICE_ATTR_RO(mhi_prime_state);
 

@@ -2745,8 +2745,10 @@
 		};
 
 		/* Vendor kona MHI prime manager resources (doorbells are in
-		 * the external modem MHI MMIO space over PCIe).  No driver
-		 * binds this yet; it records the values the manager needs.
+		 * the external modem MHI MMIO space over PCIe).  The MPM
+		 * in the IPA driver claims the IP_HW_MHIP_0/1 and
+		 * IP_HW_ADPL offload channels; these values are for the
+		 * CCA/ECA programming stage that follows.
 		 */
 		ipa_mpm: ipa-mpm {
 			compatible = "qcom,ipa-mpm";

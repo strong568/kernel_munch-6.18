@@ -13,6 +13,7 @@
 #include "gsi.h"
 #include "ipa_endpoint.h"
 #include "ipa_mem.h"
+#include "ipa_mpm.h"
 #include "ipa_qmi.h"
 #include "ipa_version.h"
 
@@ -77,6 +78,7 @@ struct ipa_smp2p;
  * @fw_retries:		GSI firmware load retry count
  * @shutting_down:	System shutdown in progress; do not start new work
  * @apq:		APQ platform with external modem (no INIT_DRIVER)
+ * @mpm:		MHI prime channel manager state (APQ only)
  */
 struct ipa {
 	struct gsi gsi;
@@ -145,6 +147,7 @@ struct ipa {
 	unsigned int fw_retries;
 	bool shutting_down;
 	bool apq;
+	struct ipa_mpm mpm;
 };
 
 /**
