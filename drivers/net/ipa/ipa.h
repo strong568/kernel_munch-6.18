@@ -67,6 +67,9 @@ struct ipa_smp2p;
  * @channel_map:	Mapping of GSI channel to IPA endpoint
  * @name_map:		Mapping of IPA endpoint name to IPA endpoint
  * @setup_complete:	Flag indicating whether setup stage has completed
+ * @setup_stage:	Last setup stage reached (for sysfs proof/debug)
+ * @setup_error:	Error from the last failed setup stage, or 0
+ * @fw_loaded:		GSI firmware loaded and authenticated by Trust Zone
  * @modem_state:	State of modem (stopped, running)
  * @modem_netdev:	Network device structure used for modem
  * @qmi:		QMI information
@@ -128,6 +131,9 @@ struct ipa {
 	struct ipa_endpoint *name_map[IPA_ENDPOINT_COUNT];
 
 	bool setup_complete;
+	const char *setup_stage;
+	int setup_error;
+	bool fw_loaded;
 
 	atomic_t modem_state;		/* enum ipa_modem_state */
 	struct net_device *modem_netdev;

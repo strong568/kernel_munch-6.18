@@ -115,24 +115,31 @@ int ipa_setup(struct ipa *ipa)
 	struct device *dev = ipa->dev;
 	int ret;
 
+	ipa->setup_error = 0;
+	ipa->setup_stage = "gsi_setup";
+	dev_info(dev, "IPA setup stage: %s\n", ipa->setup_stage);
 	ret = gsi_setup(&ipa->gsi);
 	if (ret)
-		return ret;
+		goto err;
 
+	ipa->setup_stage = "endpoint_setup";
 	ipa_endpoint_setup(ipa);
 
 	/* We need to use the AP command TX endpoint to perform other
 	 * initialization, so we enable first.
 	 */
+	ipa->setup_stage = "command_endpoint_enable";
 	command_endpoint = ipa->name_map[IPA_ENDPOINT_AP_COMMAND_TX];
 	ret = ipa_endpoint_enable_one(command_endpoint);
 	if (ret)
 		goto err_endpoint_teardown;
 
+	ipa->setup_stage = "mem_setup";
 	ret = ipa_mem_setup(ipa);	/* No matching teardown required */
 	if (ret)
 		goto err_command_disable;
 
+	ipa->setup_stage = "table_setup";
 	ret = ipa_table_setup(ipa);	/* No matching teardown required */
 	if (ret)
 		goto err_command_disable;
@@ -140,6 +147,7 @@ int ipa_setup(struct ipa *ipa)
 	/* Enable the exception handling endpoint, and tell the hardware
 	 * to use it by default.
 	 */
+	ipa->setup_stage = "exception_endpoint_enable";
 	exception_endpoint = ipa->name_map[IPA_ENDPOINT_AP_LAN_RX];
 	ret = ipa_endpoint_enable_one(exception_endpoint);
 	if (ret)
@@ -148,11 +156,13 @@ int ipa_setup(struct ipa *ipa)
 	ipa_endpoint_default_route_set(ipa, exception_endpoint->endpoint_id);
 
 	/* We're all set.  Now prepare for communication with the modem */
+	ipa->setup_stage = "qmi_setup";
 	ret = ipa_qmi_setup(ipa);
 	if (ret)
 		goto err_default_route_clear;
 
 	ipa->setup_complete = true;
+	ipa->setup_stage = "complete";
 
 	dev_info(dev, "IPA driver setup completed successfully\n");
 
@@ -166,6 +176,9 @@ err_command_disable:
 err_endpoint_teardown:
 	ipa_endpoint_teardown(ipa);
 	gsi_teardown(&ipa->gsi);
+err:
+	ipa->setup_error = ret;
+	dev_err(dev, "IPA setup failed at %s (%d)\n", ipa->setup_stage, ret);
 
 	return ret;
 }
@@ -181,6 +194,7 @@ static void ipa_teardown(struct ipa *ipa)
 
 	/* We're going to tear everything down, as if setup never completed */
 	ipa->setup_complete = false;
+	ipa->setup_stage = "teardown";
 
 	ipa_qmi_teardown(ipa);
 	ipa_endpoint_default_route_clear(ipa);
@@ -661,9 +675,16 @@ static void ipa_firmware_work(struct work_struct *work)
 		goto retry;
 	}
 
+	ipa->setup_stage = "fw_loading";
 	ret = ipa_firmware_load(dev);
-	if (!ret)
+	if (!ret) {
+		ipa->fw_loaded = true;
+		ipa->setup_stage = "fw_loaded";
+		dev_info(dev, "GSI firmware loaded and authenticated\n");
 		ret = ipa_setup(ipa);
+	} else {
+		ipa->setup_error = ret;
+	}
 
 	pm_runtime_mark_last_busy(dev);
 	(void)pm_runtime_put_autosuspend(dev);
@@ -680,6 +701,7 @@ retry:
 		schedule_delayed_work(&ipa->fw_work,
 				      msecs_to_jiffies(IPA_FW_RETRY_DELAY_MS));
 	} else {
+		ipa->setup_stage = "fw_load_failed";
 		dev_err(dev,
 			"giving up loading GSI firmware after %u retries (%d)\n",
 			IPA_FW_MAX_RETRIES, ret);
@@ -912,6 +934,7 @@ static int ipa_probe(struct platform_device *pdev)
 	ipa->version = data->version;
 	ipa->modem_route_count = data->modem_route_count;
 	init_completion(&ipa->completion);
+	ipa->setup_stage = "probe";
 
 	ret = ipa_reg_init(ipa, pdev);
 	if (ret)
@@ -957,6 +980,7 @@ static int ipa_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_power_put;
 
+	ipa->setup_stage = "initialized";
 	dev_info(dev, "IPA driver initialized");
 
 	/* If the modem is loading GSI firmware, it will trigger a call to

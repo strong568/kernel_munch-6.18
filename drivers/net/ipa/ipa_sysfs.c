@@ -3,6 +3,7 @@
 /* Copyright (C) 2021-2024 Linaro Ltd. */
 
 #include <linux/device.h>
+#include <linux/netdevice.h>
 #include <linux/sysfs.h>
 #include <linux/types.h>
 
@@ -56,8 +57,77 @@ version_show(struct device *dev, struct device_attribute *attr, char *buf)
 
 static DEVICE_ATTR_RO(version);
 
+
+/* Persistent proof of where GSI firmware load / IPA setup got to.
+ * dmesg lines from early boot are easily evicted from the ring buffer
+ * on Android, so expose the state in sysfs where it can be read at
+ * any time: cat /sys/bus/platform/devices/<ipa>/setup_state etc.
+ */
+static ssize_t
+setup_state_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n",
+			  ipa->setup_complete ? "complete" : "incomplete");
+}
+static DEVICE_ATTR_RO(setup_state);
+
+static ssize_t
+setup_stage_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n",
+			  ipa->setup_stage ? ipa->setup_stage : "unknown");
+}
+static DEVICE_ATTR_RO(setup_stage);
+
+static ssize_t
+setup_error_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", ipa->setup_error);
+}
+static DEVICE_ATTR_RO(setup_error);
+
+static ssize_t
+fw_loaded_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", ipa->fw_loaded);
+}
+static DEVICE_ATTR_RO(fw_loaded);
+
+static ssize_t
+fw_retries_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", ipa->fw_retries);
+}
+static DEVICE_ATTR_RO(fw_retries);
+
+static ssize_t
+modem_netdev_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n",
+			  ipa->modem_netdev ? ipa->modem_netdev->name : "none");
+}
+static DEVICE_ATTR_RO(modem_netdev);
+
 static struct attribute *ipa_attrs[] = {
 	&dev_attr_version.attr,
+	&dev_attr_setup_state.attr,
+	&dev_attr_setup_stage.attr,
+	&dev_attr_setup_error.attr,
+	&dev_attr_fw_loaded.attr,
+	&dev_attr_fw_retries.attr,
+	&dev_attr_modem_netdev.attr,
 	NULL
 };
 
