@@ -11,6 +11,7 @@ on:
         options:
           - android17-6.18
           - android17-6.18-olzhas0986
+          - android17-6.18-staging-olzhas0986
           - android17-6.18-munch
           - android17-6.18-munch-susfs
           - munch-noSusfs
