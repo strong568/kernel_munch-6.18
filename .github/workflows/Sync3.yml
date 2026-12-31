@@ -2,193 +2,225 @@ name: Sync Kernel Branch
 
 on:
   schedule:
-    - cron: "0 */6 * * *" # Chạy mỗi 6 giờ (UTC)
+    - cron: "0 */6 * * *" # Mỗi 6 giờ (UTC)
   workflow_dispatch:
     inputs:
-      upstream_url:
-        description: "URL repo nguồn (để trống = mặc định)"
-        required: false
-        type: string
-        default: "https://github.com/olzhas0986/kernel_munch-6.18.git"
-      upstream_branch:
-        description: "Nhánh nguồn (upstream branch, để trống = mặc định)"
-        required: false
-        type: string
-        default: "android17-6.18"
-      target_branch:
-        description: "Nhánh đích trên repo này (để trống = mặc định)"
-        required: false
-        type: string
-        default: "android17-6.18-olzhas0986"
       force_push:
-        description: "Bật git push --force (ghi đè nếu nhánh đích/tag đã phân kỳ)"
+        description: "Force-push nếu nhánh đích đã phân kỳ"
         required: false
         type: boolean
         default: true
       sync_tags:
-        description: "Đồng bộ tags từ repo nguồn sang repo đích"
+        description: "Đồng bộ tags từ repo nguồn"
         required: false
         type: boolean
         default: false
 
+permissions:
+  contents: write
+
 jobs:
   sync:
+    name: sync (${{ matrix.label }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
-          - upstream_url: https://github.com/olzhas0986/kernel_munch-6.18.git
+          - label: olzhas0986
+            upstream_url: https://github.com/olzhas0986/kernel_munch-6.18.git
             upstream_branch: android17-6.18
             target_branch: android17-6.18-olzhas0986
-          - upstream_url: https://github.com/olzhas0986/kernel_munch-6.18.git
+          - label: olzhas0986 staging
+            upstream_url: https://github.com/olzhas0986/kernel_munch-6.18.git
             upstream_branch: android17-6.18-staging
             target_branch: android17-6.18-staging-olzhas0986
-          - upstream_url: https://github.com/dumpcode404/kernel_munch-6.18.git
+          - label: dumpcode404
+            upstream_url: https://github.com/dumpcode404/kernel_munch-6.18.git
             upstream_branch: android17-6.18
             target_branch: android17-6.18-dumpcode404
-          - upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
+          - label: Hyakei
+            upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
             upstream_branch: android17-6.18
             target_branch: android17-6.18-Hyakei
-          - upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
+          - label: Hyakei IPA/GSI
+            upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
             upstream_branch: IPA/GSI
             target_branch: IPA-GSI-Hyakei
-    permissions:
-      contents: write
-
     steps:
-      - name: Summary header
-        run: |
-          {
-            echo '## Sync mirrors'
-            echo '| Nguồn | Nhánh nguồn | Nhánh đích | SHA | Kết quả |'
-            echo '|---|---|---|---|---|'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Sync upstream branch to target branch
+      - name: Sync mirror branch
         env:
           GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
-          INPUT_UPSTREAM_URL: ${{ matrix.upstream_url }}
-          INPUT_UPSTREAM_BRANCH: ${{ matrix.upstream_branch }}
-          INPUT_TARGET_BRANCH: ${{ matrix.target_branch }}
+          UPSTREAM_URL: ${{ matrix.upstream_url }}
+          UPSTREAM_BRANCH: ${{ matrix.upstream_branch }}
+          TARGET_BRANCH: ${{ matrix.target_branch }}
           INPUT_FORCE_PUSH: ${{ inputs.force_push }}
           INPUT_SYNC_TAGS: ${{ inputs.sync_tags }}
         run: |
           set -euo pipefail
 
-          # Giá trị mặc định (dùng khi chạy tự động theo lịch cron hoặc khi để trống)
-          DEFAULT_UPSTREAM_URL="https://github.com/olzhas0986/kernel_munch-6.18.git"
-          DEFAULT_UPSTREAM_BRANCH="android17-6.18"
-          DEFAULT_TARGET_BRANCH="android17-6.18-olzhas0986"
-          DEFAULT_FORCE_PUSH="true"
-          DEFAULT_SYNC_TAGS="false"
+          FORCE_PUSH="${INPUT_FORCE_PUSH:-true}"
+          SYNC_TAGS="${INPUT_SYNC_TAGS:-false}"
+          TARGET_URL="${TARGET_URL:-https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git}"
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-          trim() {
-            local var="$1"
-            var="${var#"${var%%[![:space:]]*}"}"
-            var="${var%"${var##*[![:space:]]}"}"
-            printf '%s' "$var"
+          {
+            echo '## Sync mirrors'
+            echo '| Nguồn | Nhánh nguồn | Nhánh đích | SHA | Kết quả |'
+            echo '|---|---|---|---|---|'
+          } >> "$SUMMARY"
+
+          summary_row() {
+            echo "| ${UPSTREAM_URL} | ${UPSTREAM_BRANCH} | ${TARGET_BRANCH} | ${UPSTREAM_SHA:-?} | $1 |" >> "$SUMMARY"
           }
 
-          UPSTREAM_URL="$(trim "${INPUT_UPSTREAM_URL:-}")"
-          UPSTREAM_BRANCH="$(trim "${INPUT_UPSTREAM_BRANCH:-}")"
-          TARGET_BRANCH="$(trim "${INPUT_TARGET_BRANCH:-}")"
-          FORCE_PUSH="$(trim "${INPUT_FORCE_PUSH:-}")"
-          SYNC_TAGS="$(trim "${INPUT_SYNC_TAGS:-}")"
+          # Push có retry: tối đa 3 lần, nghỉ tăng dần giữa các lần
+          push_retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              if git push "$@"; then
+                return 0
+              fi
+              echo "::warning::Push thất bại (lần ${attempt}/3): git push $*"
+              if [ "$attempt" -lt 3 ]; then
+                sleep $((attempt * 20))
+              fi
+            done
+            return 1
+          }
 
-          UPSTREAM_URL="${UPSTREAM_URL:-$DEFAULT_UPSTREAM_URL}"
-          UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-$DEFAULT_UPSTREAM_BRANCH}"
-          TARGET_BRANCH="${TARGET_BRANCH:-$DEFAULT_TARGET_BRANCH}"
-          FORCE_PUSH="${FORCE_PUSH:-$DEFAULT_FORCE_PUSH}"
-          SYNC_TAGS="${SYNC_TAGS:-$DEFAULT_SYNC_TAGS}"
+          fetch_retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              if git fetch "$@"; then
+                return 0
+              fi
+              echo "::warning::Fetch thất bại (lần ${attempt}/3): git fetch $*"
+              if [ "$attempt" -lt 3 ]; then
+                sleep $((attempt * 20))
+              fi
+            done
+            return 1
+          }
 
-          FORCE_PUSH="${FORCE_PUSH,,}"
-          SYNC_TAGS="${SYNC_TAGS,,}"
-
-          if [ "$FORCE_PUSH" != "true" ] && [ "$FORCE_PUSH" != "false" ]; then
-            echo "Giá trị force_push không hợp lệ: '${FORCE_PUSH}' (chỉ chấp nhận true/false)."
-            exit 1
-          fi
-          if [ "$SYNC_TAGS" != "true" ] && [ "$SYNC_TAGS" != "false" ]; then
-            echo "Giá trị sync_tags không hợp lệ: '${SYNC_TAGS}' (chỉ chấp nhận true/false)."
-            exit 1
-          fi
-
-          TARGET_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-
-          echo "Nguồn: ${UPSTREAM_URL} (nhánh: ${UPSTREAM_BRANCH})"
-          echo "Đích:  ${GITHUB_REPOSITORY} (nhánh: ${TARGET_BRANCH})"
+          echo "Nguồn: ${UPSTREAM_URL} (${UPSTREAM_BRANCH})"
+          echo "Đích:  ${GITHUB_REPOSITORY:-local} (${TARGET_BRANCH})"
           echo "Force push: ${FORCE_PUSH} | Sync tags: ${SYNC_TAGS}"
 
-          # 1. Kiểm tra nhánh upstream
-          UPSTREAM_RC=0
-          UPSTREAM_OUT=$(git ls-remote --exit-code -- "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}") || UPSTREAM_RC=$?
-          if [ "$UPSTREAM_RC" -ne 0 ]; then
-            echo "Không tìm thấy nhánh ${UPSTREAM_BRANCH} ở upstream (mã lỗi: ${UPSTREAM_RC})."
-            exit "$UPSTREAM_RC"
-          fi
-          UPSTREAM_SHA=$(echo "$UPSTREAM_OUT" | awk 'NR==1 {print $1}')
-
-          # 2. Kiểm tra nhánh đích (mã lỗi 2 = nhánh chưa tồn tại)
-          TARGET_RC=0
-          TARGET_OUT=$(git ls-remote --exit-code -- "$TARGET_URL" "refs/heads/${TARGET_BRANCH}") || TARGET_RC=$?
-          if [ "$TARGET_RC" -eq 0 ]; then
-            TARGET_SHA=$(echo "$TARGET_OUT" | awk 'NR==1 {print $1}')
-          elif [ "$TARGET_RC" -eq 2 ]; then
-            TARGET_SHA=""
-          else
-            echo "Lỗi khi truy cập repo đích (mã lỗi: ${TARGET_RC}). Kiểm tra lại token hoặc quyền truy cập."
-            exit "$TARGET_RC"
+          UPSTREAM_SHA="$(git ls-remote "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}" | awk 'NR==1 {print $1}')"
+          if [ -z "$UPSTREAM_SHA" ]; then
+            echo "::error::Không tìm thấy nhánh ${UPSTREAM_BRANCH} ở upstream."
+            summary_row "lỗi: không có nhánh nguồn"
+            exit 1
           fi
 
-          # 3. Nếu không đồng bộ tags và nhánh đã trùng commit mới nhất thì thoát sớm
-          if [ "$SYNC_TAGS" != "true" ] && [ -n "$TARGET_SHA" ] && [ "$UPSTREAM_SHA" = "$TARGET_SHA" ]; then
-            echo "Nhánh ${TARGET_BRANCH} đã trùng commit mới nhất (${UPSTREAM_SHA}). Bỏ qua sync."
-            echo "| ${UPSTREAM_URL} | ${UPSTREAM_BRANCH} | ${TARGET_BRANCH} | ${UPSTREAM_SHA} | đã trùng |" >> "$GITHUB_STEP_SUMMARY"
+          TARGET_SHA="$(git ls-remote "$TARGET_URL" "refs/heads/${TARGET_BRANCH}" | awk 'NR==1 {print $1}')"
+
+          if [ "$SYNC_TAGS" != "true" ] && [ -n "$TARGET_SHA" ] && [ "$TARGET_SHA" = "$UPSTREAM_SHA" ]; then
+            echo "Nhánh ${TARGET_BRANCH} đã trùng ${UPSTREAM_SHA}, bỏ qua."
+            summary_row "đã trùng, bỏ qua"
             exit 0
           fi
 
-          # 4. Bare repo + chỉ tải đúng 1 nhánh (thêm --tags nếu bật sync_tags)
           rm -rf repo.git
-          git init --bare repo.git
+          git init --bare -q repo.git
           cd repo.git
+          git config http.postBuffer 1073741824
+          git config http.version HTTP/1.1
 
-          FETCH_ARGS=("--no-tags")
+          TAG_ARGS=(--no-tags)
           if [ "$SYNC_TAGS" = "true" ]; then
-            FETCH_ARGS=("--tags")
+            TAG_ARGS=(--tags)
           fi
-          git fetch "${FETCH_ARGS[@]}" -- "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}:refs/heads/${TARGET_BRANCH}"
 
-          # 5. Tạo mới hoặc cập nhật nhánh đích
           if [ -z "$TARGET_SHA" ]; then
-            echo "Nhánh ${TARGET_BRANCH} chưa tồn tại -> Đang tạo mới từ ${UPSTREAM_BRANCH} (${UPSTREAM_SHA})..."
-            git push -- "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"
-          elif [ "$UPSTREAM_SHA" = "$TARGET_SHA" ]; then
-            echo "Nhánh ${TARGET_BRANCH} đã trùng commit mới nhất (${UPSTREAM_SHA}). Bỏ qua push nhánh."
-          elif [ "$FORCE_PUSH" = "true" ]; then
-            echo "Cập nhật (force) ${TARGET_BRANCH}: ${TARGET_SHA} -> ${UPSTREAM_SHA}..."
-            git push --force -- "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"
+            # Nhánh đích chưa có: tự tạo.
+            # 1) Fetch shallow depth=1 lấy tree của tip, tạo commit mồi không cha
+            #    mang đúng tree đó và push trước để tạo nhánh. Server nhận trước
+            #    phần blob lớn nhất (tree hiện tại) trong một pack nhỏ hơn hẳn
+            #    push toàn bộ lịch sử kernel, tránh HTTP 500 lần đầu.
+            echo "Nhánh ${TARGET_BRANCH} chưa có, tạo nhánh mồi shallow..."
+            fetch_retry --depth=1 --no-tags -- "$UPSTREAM_URL" \
+              "refs/heads/${UPSTREAM_BRANCH}:refs/heads/${TARGET_BRANCH}"
+            SEED_TREE="$(git rev-parse "refs/heads/${TARGET_BRANCH}^{tree}")"
+            SEED_SHA="$(
+              GIT_AUTHOR_NAME="sync3" GIT_AUTHOR_EMAIL="sync3@users.noreply.github.com" \
+              GIT_COMMITTER_NAME="sync3" GIT_COMMITTER_EMAIL="sync3@users.noreply.github.com" \
+              git commit-tree "$SEED_TREE" -m "sync3 seed for ${TARGET_BRANCH}" </dev/null
+            )"
+            git update-ref "refs/heads/${TARGET_BRANCH}" "$SEED_SHA"
+            if ! push_retry -- "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"; then
+              echo "::error::Push nhánh mồi ${TARGET_BRANCH} thất bại sau 3 lần."
+              summary_row "lỗi: push nhánh mồi"
+              exit 1
+            fi
+            echo "Đã tạo nhánh mồi ${TARGET_BRANCH} (${SEED_SHA})."
+
+            # 2) Fetch full lịch sử (unshallow) rồi force-push theo từng mốc
+            #    tổ tiên 25/50/75% trước khi push tip thật, mỗi push một pack
+            #    nhỏ dần và đều có retry 3 lần.
+            fetch_retry --unshallow "${TAG_ARGS[@]}" -- "$UPSTREAM_URL" \
+              "+refs/heads/${UPSTREAM_BRANCH}:refs/heads/${TARGET_BRANCH}"
+            TOTAL="$(git rev-list --count "refs/heads/${TARGET_BRANCH}")"
+            if [ "$TOTAL" -gt 40 ]; then
+              for PCT in 25 50 75; do
+                N=$((TOTAL * PCT / 100))
+                STAGE_SHA="$(git rev-list --max-count=1 --skip=$((TOTAL - N)) "refs/heads/${TARGET_BRANCH}")"
+                echo "Push mốc ${PCT}% lịch sử (${N}/${TOTAL} commit, ${STAGE_SHA})..."
+                if ! push_retry --force -- "$TARGET_URL" "${STAGE_SHA}:refs/heads/${TARGET_BRANCH}"; then
+                  echo "::error::Push mốc ${PCT}% của ${TARGET_BRANCH} thất bại sau 3 lần."
+                  summary_row "lỗi: push mốc ${PCT}%"
+                  exit 1
+                fi
+              done
+            fi
+            if ! push_retry --force -- "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"; then
+              echo "::error::Push full ${TARGET_BRANCH} thất bại sau 3 lần."
+              summary_row "lỗi: push full"
+              exit 1
+            fi
+            RESULT="đã tạo mới"
           else
-            echo "Cập nhật (fast-forward) ${TARGET_BRANCH}: ${TARGET_SHA} -> ${UPSTREAM_SHA}..."
-            if ! git push -- "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"; then
-              echo "Push nhánh thất bại: nhánh đích đã phân kỳ (non-fast-forward). Bật force_push nếu muốn ghi đè."
-              exit 1
-            fi
-          fi
-
-          echo "| ${UPSTREAM_URL} | ${UPSTREAM_BRANCH} | ${TARGET_BRANCH} | ${UPSTREAM_SHA} | đã sync |" >> "$GITHUB_STEP_SUMMARY"
-
-          # 6. Đồng bộ tags (nếu bật sync_tags)
-          if [ "$SYNC_TAGS" = "true" ]; then
-            echo "Đang đồng bộ tags sang repo đích..."
-            TAG_PUSH_ARGS=("--tags")
-            if [ "$FORCE_PUSH" = "true" ]; then
-              TAG_PUSH_ARGS=("--force" "--tags")
-            fi
-            if ! git push "${TAG_PUSH_ARGS[@]}" -- "$TARGET_URL"; then
-              if [ "$FORCE_PUSH" = "false" ]; then
-                echo "Đồng bộ tags thất bại (có thể tag đã tồn tại trên đích và khác commit nguồn). Bật force_push nếu muốn ghi đè tags."
+            # Nhánh đích đã có: fetch full và cập nhật.
+            fetch_retry "${TAG_ARGS[@]}" -- "$UPSTREAM_URL" \
+              "+refs/heads/${UPSTREAM_BRANCH}:refs/heads/${TARGET_BRANCH}"
+            if [ "$TARGET_SHA" = "$UPSTREAM_SHA" ]; then
+              echo "Nhánh ${TARGET_BRANCH} đã trùng ${UPSTREAM_SHA}, chỉ đồng bộ tags."
+              RESULT="đã trùng"
+            elif [ "$FORCE_PUSH" = "true" ]; then
+              echo "Cập nhật (force) ${TARGET_BRANCH}: ${TARGET_SHA} -> ${UPSTREAM_SHA}"
+              if ! push_retry --force -- "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"; then
+                echo "::error::Push ${TARGET_BRANCH} thất bại sau 3 lần."
+                summary_row "lỗi: push cập nhật"
+                exit 1
               fi
-              exit 1
+              RESULT="đã cập nhật"
+            else
+              echo "Cập nhật (fast-forward) ${TARGET_BRANCH}: ${TARGET_SHA} -> ${UPSTREAM_SHA}"
+              if ! push_retry -- "$TARGET_URL" "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}"; then
+                echo "::error::Push ${TARGET_BRANCH} thất bại (phân kỳ? bật force_push)."
+                summary_row "lỗi: push fast-forward"
+                exit 1
+              fi
+              RESULT="đã cập nhật"
             fi
           fi
-          
+
+          if [ "$SYNC_TAGS" = "true" ]; then
+            if [ "$FORCE_PUSH" = "true" ]; then
+              push_retry --force --tags -- "$TARGET_URL"
+            else
+              push_retry --tags -- "$TARGET_URL"
+            fi
+          fi
+
+          # Kiểm chứng nhánh đích trên remote đúng SHA nguồn
+          FINAL_SHA="$(git ls-remote "$TARGET_URL" "refs/heads/${TARGET_BRANCH}" | awk 'NR==1 {print $1}')"
+          if [ "$FINAL_SHA" != "$UPSTREAM_SHA" ]; then
+            echo "::error::Nhánh ${TARGET_BRANCH} trên remote là ${FINAL_SHA:-<không có>}, kỳ vọng ${UPSTREAM_SHA}."
+            summary_row "lỗi: SHA đích không khớp"
+            exit 1
+          fi
+          echo "OK: ${TARGET_BRANCH} = ${UPSTREAM_SHA}"
+          summary_row "$RESULT"
