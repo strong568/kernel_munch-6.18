@@ -30,16 +30,6 @@ on:
         options:
           - all-3
           - single
-      base_defconfig:
-        description: "Defconfig nền (mặc định gki_defconfig)"
-        required: true
-        default: "gki_defconfig"
-        type: string
-      enable_munch_camera:
-        description: "Ghép thêm munch-camera.fragment"
-        required: true
-        default: true
-        type: boolean
       ksu_variant:
         description: "Engine KernelSU (dùng cho ksu-susfs & ksu-nosusfs trong chế độ all-3, hoặc cho chế độ single)"
         required: true
@@ -251,8 +241,25 @@ jobs:
             "$TC_DIR/bin/ld.lld" --version
           }
 
-          if setup_neutron; then
-            echo "Using Neutron Clang toolchain."
+          setup_neutron_tar() {
+            rm -rf "$TC_DIR" clang.tar.zst
+            mkdir -p "$TC_DIR"
+            wget -q -O clang.tar.zst \
+              https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/06092026/neutron-clang-06092026.tar.zst
+            tar --zstd -xf clang.tar.zst -C "$TC_DIR"
+            if [ ! -x "$TC_DIR/bin/clang" ]; then
+              INNER=$(find "$TC_DIR" -maxdepth 3 -path '*/bin/clang' | head -1)
+              [ -n "$INNER" ] && mv "$(dirname "$(dirname "$INNER")")"/* "$TC_DIR"/
+            fi
+            "$TC_DIR/bin/clang" --version
+            "$TC_DIR/bin/ld.lld" --version
+          }
+
+          if setup_neutron_tar; then
+            echo "Using Neutron Clang 06092026 (pinned tar.zst)."
+            echo "$TC_DIR/bin" >> "$GITHUB_PATH"
+          elif setup_neutron; then
+            echo "Using Neutron Clang toolchain (antman fallback)."
             echo "$TC_DIR/bin" >> "$GITHUB_PATH"
           elif sleep 5 && setup_neutron; then
             echo "Using Neutron Clang toolchain (succeeded on retry)."
@@ -760,7 +767,7 @@ jobs:
           set -eo pipefail
           mkdir -p out
 
-          BASE_CFG="arch/arm64/configs/${{ inputs.base_defconfig }}"
+          BASE_CFG="arch/arm64/configs/gki_defconfig"
           MUNCH_FRAG="arch/arm64/configs/munch.fragment"
           CAM_FRAG="arch/arm64/configs/munch-camera.fragment"
 
@@ -773,7 +780,7 @@ jobs:
           done
 
           FRAGMENTS=("$BASE_CFG" "$MUNCH_FRAG")
-          if [ "${{ inputs.enable_munch_camera }}" = "true" ] && [ -f "$CAM_FRAG" ]; then
+          if [ -f "$CAM_FRAG" ]; then
             FRAGMENTS+=("$CAM_FRAG")
           fi
 
@@ -1800,7 +1807,7 @@ jobs:
           {
             echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
             echo "- **Branch:** \`${KERNEL_BRANCH}\`"
-            echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
+            echo "- **Configs:** \`gki_defconfig\` + \`munch.fragment\` + \`munch-camera.fragment\`"
             if [ -n "$MAIN_KSU_NAME" ]; then
               echo "- **KSU Driver:** \`${MAIN_KSU_NAME}\` (\`${EFF_KSU}\`, ref: \`${{ inputs.ksu_ref }}\`) — Version: \`${MAIN_KSU_VER}\` | Package: \`${MAIN_KSU_PKG}\` | Multi-Manager: \`${{ inputs.enable_multi_manager }}\`"
             else
