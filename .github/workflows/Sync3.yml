@@ -44,10 +44,6 @@ jobs:
             upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
             upstream_branch: android17-6.18
             target_branch: android17-6.18-Hyakei
-          - label: Hyakei IPA/GSI
-            upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
-            upstream_branch: IPA/GSI
-            target_branch: IPA-GSI-Hyakei
     steps:
       - name: Sync mirror branch
         env:
