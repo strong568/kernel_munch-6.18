@@ -4777,6 +4777,7 @@ exit_skip:
 	}
 
 	mi_cfg->in_aod = false;
+	mi_cfg->unset_doze_brightness = DOZE_TO_NORMAL;
 	mi_cfg->doze_brightness_state = DOZE_TO_NORMAL;
 	mi_cfg->into_aod_pending = false;
 	mi_cfg->layer_fod_unlock_success = false;
@@ -5172,6 +5173,9 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		       panel->name, rc);
 	else {
 		panel->panel_initialized = true;
+		/* SET_ON leaves GRAM undefined even though brightness is zero. */
+		mi_cfg->doze_wait_for_frame = panel->panel_mode == DSI_OP_CMD_MODE &&
+			panel->bl_config.bl_update == BL_UPDATE_DELAY_UNTIL_FIRST_FRAME;
 	}
 
 	if (mi_cfg->gamma_update_flag) {
@@ -5410,11 +5414,15 @@ int dsi_panel_disable(struct dsi_panel *panel)
 					panel->name, rc);
 			rc = 0;
 		}
+		if (mi_cfg->in_aod || mi_cfg->doze_wait_for_frame)
+			mi_cfg->unset_doze_brightness = DOZE_TO_NORMAL;
 	} else {
-		mi_cfg->unset_doze_brightness = mi_cfg->doze_brightness_state;
+		if (!mi_cfg->unset_doze_brightness)
+			mi_cfg->unset_doze_brightness = mi_cfg->doze_brightness_state;
 		DSI_INFO("save doze brightness state [%d] when ESD recovery is underway\n",
 				mi_cfg->unset_doze_brightness);
 	}
+	mi_cfg->doze_wait_for_frame = false;
 	panel->panel_initialized = false;
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 

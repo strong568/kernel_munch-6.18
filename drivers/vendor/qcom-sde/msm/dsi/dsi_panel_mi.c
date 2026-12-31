@@ -3318,9 +3318,10 @@ int dsi_panel_set_doze_brightness(struct dsi_panel *panel,
 		goto exit;
 	}
 
-	if (!panel->panel_initialized) {
+	if (!panel->panel_initialized || mi_cfg->doze_wait_for_frame ||
+	    atomic_read(&panel->esd_recovery_pending)) {
 		mi_cfg->unset_doze_brightness = doze_brightness;
-		pr_info("Panel not initialized! save unset_doze_brightness = %s\n",
+		pr_debug("Panel not ready, save unset_doze_brightness = %s\n",
 				get_doze_brightness_name(mi_cfg->unset_doze_brightness));
 		goto exit;
 	}
@@ -3351,7 +3352,9 @@ int dsi_panel_set_doze_brightness(struct dsi_panel *panel,
 				 * but there is no aod layer, skip to set doze brightness
 				 */
 				pr_info("aod layer is not ready, skip to set doze brightness\n");
+				mi_cfg->unset_doze_brightness = doze_brightness;
 				rc = -EAGAIN;
+				goto exit;
 			} else {
 				if (panel->mi_cfg.panel_id == 0x4C334100420200 || mi_cfg->fod_skip_nolp) {
 					if (doze_brightness == DOZE_BRIGHTNESS_HBM) {
@@ -3381,10 +3384,13 @@ int dsi_panel_set_doze_brightness(struct dsi_panel *panel,
 					goto exit;
 				} else {
 					rc = dsi_panel_tx_cmd_set(panel, cmd_type);
-					if (rc)
+					if (rc) {
 						pr_err("[%s] failed to send DSI_CMD_SET_MI_DOZE_%s cmd, rc=%d\n",
 							panel->name,
 							cmd_type == DSI_CMD_SET_MI_DOZE_HBM ? "HBM" : "LBM", rc);
+						mi_cfg->unset_doze_brightness = doze_brightness;
+						goto exit;
+					}
 				}
 			}
 
@@ -4409,6 +4415,10 @@ int dsi_panel_set_disp_param(struct dsi_panel *panel, u32 param)
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_SRGB);
 		break;
 	case DISPPARAM_DOZE_BRIGHTNESS_HBM:
+		if (mi_cfg->doze_wait_for_frame && mi_cfg->in_aod) {
+			mi_cfg->unset_doze_brightness = DOZE_BRIGHTNESS_HBM;
+			break;
+		}
 #ifdef CONFIG_FACTORY_BUILD
 		pr_info("doze hbm On\n");
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_DOZE_HBM);
@@ -4422,6 +4432,10 @@ int dsi_panel_set_disp_param(struct dsi_panel *panel, u32 param)
 #endif
 		break;
 	case DISPPARAM_DOZE_BRIGHTNESS_LBM:
+		if (mi_cfg->doze_wait_for_frame && mi_cfg->in_aod) {
+			mi_cfg->unset_doze_brightness = DOZE_BRIGHTNESS_LBM;
+			break;
+		}
 #ifdef CONFIG_FACTORY_BUILD
 		pr_info("doze lbm On\n");
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_DOZE_LBM);
@@ -4436,6 +4450,7 @@ int dsi_panel_set_disp_param(struct dsi_panel *panel, u32 param)
 		break;
 	case DISPPARAM_DOZE_OFF:
 		pr_info("doze Off\n");
+		mi_cfg->unset_doze_brightness = DOZE_TO_NORMAL;
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_NOLP);
 		break;
 	case DISPPARAM_HBM_BACKLIGHT_RESEND:

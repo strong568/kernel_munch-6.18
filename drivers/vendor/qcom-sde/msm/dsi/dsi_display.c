@@ -1231,16 +1231,19 @@ static void _dsi_display_setup_misr(struct dsi_display *display)
  * comes with the brightness of the always-on screen, and only MIUI sets that. So
  * pick one here, and not brighter than the screen was.
  */
-static void dsi_display_pick_doze_brightness(struct dsi_panel *panel)
+static void dsi_display_apply_doze_brightness(struct dsi_panel *panel)
 {
 	struct dsi_panel_mi_cfg *mi_cfg = &panel->mi_cfg;
 
-	if (mi_cfg->unset_doze_brightness || mi_cfg->doze_brightness_state)
-		return;
+	mutex_lock(&panel->panel_lock);
+	if (!mi_cfg->unset_doze_brightness && !mi_cfg->doze_brightness_state)
+		mi_cfg->unset_doze_brightness =
+			mi_cfg->last_nonzero_bl_level * 8 >= panel->bl_config.bl_max_level ?
+			DOZE_BRIGHTNESS_HBM : DOZE_BRIGHTNESS_LBM;
 
-	mi_cfg->unset_doze_brightness =
-		mi_cfg->last_nonzero_bl_level * 8 >= panel->bl_config.bl_max_level ?
-		DOZE_BRIGHTNESS_HBM : DOZE_BRIGHTNESS_LBM;
+	if (!mi_cfg->doze_wait_for_frame && mi_cfg->unset_doze_brightness)
+		dsi_panel_set_doze_brightness(panel, mi_cfg->unset_doze_brightness, false);
+	mutex_unlock(&panel->panel_lock);
 }
 
 int dsi_display_set_power(struct drm_connector *connector,
@@ -1276,20 +1279,14 @@ int dsi_display_set_power(struct drm_connector *connector,
 		mi_cfg->in_aod = true;
 		mi_drm_notifier_call_chain(MI_DRM_EARLY_EVENT_BLANK, &notify_data);
 		rc = dsi_panel_set_lp1(display->panel);
-		dsi_display_pick_doze_brightness(display->panel);
-		if (mi_cfg->unset_doze_brightness)
-			dsi_panel_set_doze_brightness(display->panel,
-				mi_cfg->unset_doze_brightness, true);
+		dsi_display_apply_doze_brightness(display->panel);
 		mi_drm_notifier_call_chain(MI_DRM_EVENT_BLANK, &notify_data);
 		break;
 	case SDE_MODE_DPMS_LP2:
 		mi_cfg->in_aod = true;
 		mi_drm_notifier_call_chain(MI_DRM_EARLY_EVENT_BLANK, &notify_data);
 		rc = dsi_panel_set_lp2(display->panel);
-		dsi_display_pick_doze_brightness(display->panel);
-		if (mi_cfg->unset_doze_brightness)
-			dsi_panel_set_doze_brightness(display->panel,
-				mi_cfg->unset_doze_brightness, true);
+		dsi_display_apply_doze_brightness(display->panel);
 		mi_drm_notifier_call_chain(MI_DRM_EVENT_BLANK, &notify_data);
 		break;
 	case SDE_MODE_DPMS_ON:
@@ -1301,6 +1298,15 @@ int dsi_display_set_power(struct drm_connector *connector,
 		}
 		break;
 	case SDE_MODE_DPMS_OFF:
+		/* An OFF request can precede panel_disable after a failed first TX. */
+		mutex_lock(&display->panel->panel_lock);
+		if (mi_cfg->doze_wait_for_frame) {
+			mi_cfg->in_aod = false;
+			if (!atomic_read(&display->panel->esd_recovery_pending))
+				mi_cfg->unset_doze_brightness = DOZE_TO_NORMAL;
+		}
+		mutex_unlock(&display->panel->panel_lock);
+		return rc;
 	default:
 		return rc;
 	}

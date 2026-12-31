@@ -5110,6 +5110,31 @@ static int _sde_encoder_reset_ctl_hw(struct drm_encoder *drm_enc)
 }
 
 
+void sde_encoder_wait_for_first_frame(struct drm_encoder *drm_enc,
+		struct dsi_panel *panel)
+{
+	struct dsi_panel_mi_cfg *mi_cfg = &panel->mi_cfg;
+	struct sde_encoder_phys *master;
+
+	/* Wait for PP_DONE without panel_lock. WR_PTR only starts the frame. */
+	if (sde_encoder_wait_for_event(drm_enc, MSM_ENC_TX_COMPLETE))
+		return;
+
+	/* A disabled interrupt can skip the wait with a transfer still pending. */
+	master = to_sde_encoder_virt(drm_enc)->cur_master;
+	if (!master || master->enable_state != SDE_ENC_ENABLED ||
+	    atomic_read(&master->pending_kickoff_cnt))
+		return;
+
+	mutex_lock(&panel->panel_lock);
+	if (mi_cfg->doze_wait_for_frame) {
+		mi_cfg->doze_wait_for_frame = false;
+		if (mi_cfg->in_aod && mi_cfg->unset_doze_brightness)
+			dsi_panel_set_doze_brightness(panel, mi_cfg->unset_doze_brightness, false);
+	}
+	mutex_unlock(&panel->panel_lock);
+}
+
 void sde_encoder_kickoff(struct drm_encoder *drm_enc, bool is_error)
 {
 	struct sde_encoder_virt *sde_enc;
@@ -5180,6 +5205,11 @@ void sde_encoder_kickoff(struct drm_encoder *drm_enc, bool is_error)
 		sde_kms = to_sde_kms(priv->kms);
 		sde_kms_kickoff_count(sde_kms);
 	}
+
+	/* If the bridge enable wait failed, retry only after a new kickoff. */
+	if (!is_error && dsi_display && dsi_display->enabled && dsi_display->panel &&
+	    dsi_display->panel->mi_cfg.doze_wait_for_frame)
+		sde_encoder_wait_for_first_frame(drm_enc, dsi_display->panel);
 
 	SDE_ATRACE_END("encoder_kickoff");
 }

@@ -1361,8 +1361,7 @@ void sde_connector_helper_bridge_enable(struct drm_connector *connector)
 	 */
 	if (display->panel->bl_config.bl_update ==
 				BL_UPDATE_DELAY_UNTIL_FIRST_FRAME)
-		sde_encoder_wait_for_event(c_conn->encoder,
-				MSM_ENC_TX_COMPLETE);
+		sde_encoder_wait_for_first_frame(c_conn->encoder, display->panel);
 	c_conn->allow_bl_update = true;
 
 	if (display->panel->mi_cfg.pending_lhbm_state) {

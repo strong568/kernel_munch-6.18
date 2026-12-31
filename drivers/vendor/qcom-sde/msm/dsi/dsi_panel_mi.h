@@ -250,6 +250,7 @@ struct dsi_panel_mi_cfg {
 	bool fod_hbm_layer_enabled;
 	bool fod_skip_nolp;
 	bool fod_to_nolp;
+	bool doze_wait_for_frame;
 	u32 doze_brightness_state;
 	u32 unset_doze_brightness;
 	u32 fod_off_dimming_delay;
