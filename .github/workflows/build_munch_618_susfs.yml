@@ -1,10 +1,22 @@
+# Chú thích nhánh (tránh nhầm hai khái niệm khác nhau):
+#   - Nhánh workflow: nhánh chứa file .github/workflows/build_munch_618_susfs.yml
+#     được chọn khi bấm "Run workflow" (github.ref_name). GitHub chỉ dispatch
+#     được workflow có trên nhánh mặc định, nên thường dispatch từ android17-6.18.
+#   - Nhánh kernel: nhánh mã nguồn được checkout để build, do input
+#     kernel_branch / kernel_branch_custom quyết định (prepare_matrix resolve,
+#     build job checkout đúng nhánh đó vào thư mục kernel/).
+# Hai nhánh này độc lập: workflow ở android17-6.18 vẫn build được kernel từ
+# olzhash-dumpcode, android17-6.18-munch-susfs, mirror, custom, v.v.
+# Thông tin cả hai nhánh được ghi vào run-name, Step Summary, Driver Info,
+# meta-*.env và Release notes của mỗi run.
 name: Build POCO F4 (munch) Kernel 6.18
+run-name: "Build munch 6.18 | workflow@${{ github.ref_name }} -> kernel:${{ inputs.kernel_branch == 'custom' && inputs.kernel_branch_custom || inputs.kernel_branch }} (${{ inputs.build_mode }})"
 
 on:
   workflow_dispatch:
     inputs:
       kernel_branch:
-        description: "Nhánh mã nguồn kernel cần build (mặc định: android17-6.18)"
+        description: "Nhánh MÃ NGUỒN kernel cần build (khác nhánh chứa workflow yml khi dispatch; mặc định: android17-6.18)"
         required: true
         default: "android17-6.18"
         type: choice
@@ -122,6 +134,7 @@ jobs:
       tag_name: ${{ steps.plan.outputs.tag_name }}
       effective_ksu: ${{ steps.plan.outputs.effective_ksu }}
       kernel_branch: ${{ steps.plan.outputs.kernel_branch }}
+      workflow_branch: ${{ steps.plan.outputs.workflow_branch }}
     steps:
       - name: Generate Build Matrix & Release Tag
         id: plan
@@ -182,6 +195,21 @@ jobs:
           echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
           echo "Selected kernel branch: $KERNEL_BRANCH"
           echo "Planned build matrix: $MATRIX_JSON"
+
+          # Chú thích nhánh: workflow yml lấy từ nhánh dispatch (github.ref_name),
+          # mã nguồn kernel checkout từ KERNEL_BRANCH đã resolve ở trên.
+          WORKFLOW_BRANCH="${{ github.ref_name }}"
+          echo "workflow_branch=$WORKFLOW_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Nhánh build::Workflow .github/workflows/build_munch_618_susfs.yml @ nhánh $WORKFLOW_BRANCH -> build mã nguồn kernel nhánh $KERNEL_BRANCH"
+          {
+            echo "### Nhánh build"
+            echo ""
+            echo "| Hạng mục | Nhánh |"
+            echo "| :--- | :--- |"
+            echo "| Workflow yml (nhánh dispatch) | \`.github/workflows/build_munch_618_susfs.yml\` @ \`$WORKFLOW_BRANCH\` |"
+            echo "| Mã nguồn kernel (nhánh checkout để build) | \`$KERNEL_BRANCH\` |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build ACK 6.18 (${{ matrix.edition }} / ${{ matrix.ksu_variant }})
@@ -960,6 +988,8 @@ jobs:
           KSU_REF: ${{ inputs.ksu_ref }}
           ENABLE_SUSFS: ${{ matrix.enable_susfs }}
           ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
+          WORKFLOW_BRANCH: ${{ github.ref_name }}
+          KERNEL_BRANCH: ${{ needs.prepare_matrix.outputs.kernel_branch }}
           SUSFS_VER_STEP: ${{ steps.susfs.outputs.susfs_ver }}
           SUSFS_BRANCH_STEP: ${{ steps.susfs.outputs.susfs_branch }}
           SUSFS_COMMIT_STEP: ${{ steps.susfs.outputs.susfs_commit }}
@@ -1237,11 +1267,16 @@ jobs:
           print(f"::notice title=KSU Driver ({edition})::{ksu_name} | Version: {ksu_ver} | Package: {ksu_pkg}")
           print(f"::notice title=SuSFS ({edition})::{susfs_display}")
           print(f"::notice title=NoMount ({edition})::{nomount_ver} (active={nomount_active})")
+          workflow_branch = os.environ.get("WORKFLOW_BRANCH", "?")
+          kernel_branch = os.environ.get("KERNEL_BRANCH", "?")
+          print(f"::notice title=Nhánh build ({edition})::Workflow yml @ {workflow_branch} -> kernel source @ {kernel_branch}")
 
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as sf:
                   sf.write(f"### Driver Info — `{edition}`\n\n")
+                  sf.write(f"- Workflow yml: `.github/workflows/build_munch_618_susfs.yml` @ nhánh `{workflow_branch}` (nhánh dispatch)\n")
+                  sf.write(f"- Mã nguồn kernel: nhánh `{kernel_branch}` (nhánh checkout để build)\n\n")
                   sf.write("| Thành phần | Tên / Trạng thái | Phiên bản (đọc từ log) | Compiled |\n")
                   sf.write("| :--- | :--- | :--- | :--- |\n")
                   sf.write(f"| **KSU Driver** | `{ksu_name}` (`{variant}`) | `{ksu_ver}` (pkg: `{ksu_pkg}`) | {cc_counts['ksu']} files |\n")
@@ -1379,6 +1414,8 @@ jobs:
             printf 'NOMOUNT_ACTIVE=%q\n' "${NOMOUNT_ACTIVE:-false}"
             printf 'NOMOUNT_VER=%q\n' "${NOMOUNT_VER:-Off}"
             printf 'ZIP_NAME=%q\n' "$ZIP_NAME"
+            printf 'WORKFLOW_BRANCH=%q\n' "${{ github.ref_name }}"
+            printf 'KERNEL_BRANCH=%q\n' "${{ needs.prepare_matrix.outputs.kernel_branch }}"
           } > "$GITHUB_WORKSPACE/meta-${EDITION}.env"
 
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
@@ -1779,6 +1816,7 @@ jobs:
           TAG="${{ needs.prepare_matrix.outputs.tag_name }}"
           EFF_KSU="${{ needs.prepare_matrix.outputs.effective_ksu }}"
           KERNEL_BRANCH="${{ needs.prepare_matrix.outputs.kernel_branch || inputs.kernel_branch }}"
+          WORKFLOW_BRANCH="${{ github.ref_name }}"
           BUILD_MODE="${{ inputs.build_mode }}"
           BUILD_RESULT="${{ needs.build.result }}"
 
@@ -1856,7 +1894,8 @@ jobs:
           NOTES_FILE="$GITHUB_WORKSPACE/release_notes.md"
           {
             echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
-            echo "- **Branch:** \`${KERNEL_BRANCH}\`"
+            echo "- **Workflow:** \`.github/workflows/build_munch_618_susfs.yml\` @ nhánh \`${WORKFLOW_BRANCH}\` (nhánh chứa yml, được chọn khi dispatch)"
+            echo "- **Kernel source branch:** \`${KERNEL_BRANCH}\` (nhánh mã nguồn được checkout để build)"
             echo "- **Configs:** \`gki_defconfig\` + \`munch.fragment\` + \`munch-camera.fragment\`"
             if [ -n "$MAIN_KSU_NAME" ]; then
               echo "- **KSU Driver:** \`${MAIN_KSU_NAME}\` (\`${EFF_KSU}\`, ref: \`${{ inputs.ksu_ref }}\`) — Version: \`${MAIN_KSU_VER}\` | Package: \`${MAIN_KSU_PKG}\` | Multi-Manager: \`${{ inputs.enable_multi_manager }}\`"
