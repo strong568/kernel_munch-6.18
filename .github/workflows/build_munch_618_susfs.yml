@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - android17-6.18
+          - olzhash-dumpcode
           - android17-6.18-olzhas0986
           - android17-6.18-staging-olzhas0986
           - android17-6.18-munch
@@ -29,16 +30,6 @@ on:
         options:
           - all-3
           - single
-      base_defconfig:
-        description: "Defconfig nền (mặc định gki_defconfig)"
-        required: true
-        default: "gki_defconfig"
-        type: string
-      enable_munch_camera:
-        description: "Ghép thêm munch-camera.fragment"
-        required: true
-        default: true
-        type: boolean
       ksu_variant:
         description: "Engine KernelSU (dùng cho ksu-susfs & ksu-nosusfs trong chế độ all-3, hoặc cho chế độ single)"
         required: true
@@ -250,8 +241,25 @@ jobs:
             "$TC_DIR/bin/ld.lld" --version
           }
 
-          if setup_neutron; then
-            echo "Using Neutron Clang toolchain."
+          setup_neutron_tar() {
+            rm -rf "$TC_DIR" clang.tar.zst
+            mkdir -p "$TC_DIR"
+            wget -q -O clang.tar.zst \
+              https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/06092026/neutron-clang-06092026.tar.zst
+            tar --zstd -xf clang.tar.zst -C "$TC_DIR"
+            if [ ! -x "$TC_DIR/bin/clang" ]; then
+              INNER=$(find "$TC_DIR" -maxdepth 3 -path '*/bin/clang' | head -1)
+              [ -n "$INNER" ] && mv "$(dirname "$(dirname "$INNER")")"/* "$TC_DIR"/
+            fi
+            "$TC_DIR/bin/clang" --version
+            "$TC_DIR/bin/ld.lld" --version
+          }
+
+          if setup_neutron_tar; then
+            echo "Using Neutron Clang 06092026 (pinned tar.zst)."
+            echo "$TC_DIR/bin" >> "$GITHUB_PATH"
+          elif setup_neutron; then
+            echo "Using Neutron Clang toolchain (antman fallback)."
             echo "$TC_DIR/bin" >> "$GITHUB_PATH"
           elif sleep 5 && setup_neutron; then
             echo "Using Neutron Clang toolchain (succeeded on retry)."
@@ -759,7 +767,7 @@ jobs:
           set -eo pipefail
           mkdir -p out
 
-          BASE_CFG="arch/arm64/configs/${{ inputs.base_defconfig }}"
+          BASE_CFG="arch/arm64/configs/gki_defconfig"
           MUNCH_FRAG="arch/arm64/configs/munch.fragment"
           CAM_FRAG="arch/arm64/configs/munch-camera.fragment"
 
@@ -772,7 +780,7 @@ jobs:
           done
 
           FRAGMENTS=("$BASE_CFG" "$MUNCH_FRAG")
-          if [ "${{ inputs.enable_munch_camera }}" = "true" ] && [ -f "$CAM_FRAG" ]; then
+          if [ -f "$CAM_FRAG" ]; then
             FRAGMENTS+=("$CAM_FRAG")
           fi
 
@@ -1261,9 +1269,67 @@ jobs:
         id: pkg
         run: |
           set -eo pipefail
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "$GITHUB_WORKSPACE/AnyKernel3"
-          cd "$GITHUB_WORKSPACE/AnyKernel3"
-          rm -rf .git README.md anykernel.sh modules patch ramdisk
+          # Ưu tiên anykernel sẵn trong cây; nhánh chưa có thì tự sinh dự phòng
+          # theo build.sh của olzhas. Binary AK3 lấy từ commit pin của olzhas.
+          rm -rf "$GITHUB_WORKSPACE/ak3pack"
+          mkdir -p "$GITHUB_WORKSPACE/ak3pack/tools"
+          K="$GITHUB_WORKSPACE/kernel"
+          if [ -f "$K/packaging/ak3/anykernel.sh" ]; then
+            cp -r "$K/packaging/ak3/." "$GITHUB_WORKSPACE/ak3pack/"
+            echo "Packaging: packaging/ak3 trong cây"
+          elif [ -f "$K/munch/anykernel.sh" ]; then
+            cp "$K/munch/anykernel.sh" "$GITHUB_WORKSPACE/ak3pack/"
+            echo "Packaging: munch/anykernel.sh trong cây"
+          elif [ -f "$K/anykernel.sh" ]; then
+            cp "$K/anykernel.sh" "$GITHUB_WORKSPACE/ak3pack/"
+            echo "Packaging: anykernel.sh trong cây"
+          else
+            echo "Packaging: cây chưa có anykernel, tự sinh dự phòng"
+            cat > "$GITHUB_WORKSPACE/ak3pack/anykernel.sh" <<'AK'
+          ### AnyKernel3 script for ACK 6.18 on the POCO F4 (munch)
+          properties() { '
+          kernel.string=ACK 6.18 for the POCO F4
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=munch
+          device.name2=munchin
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          SLOT_SELECT=active;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=0;
+          NO_MAGISK_CHECK=1;
+          . tools/ak3-core.sh;
+          split_boot;
+          flash_boot;
+          BLOCK=vendor_boot;
+          reset_ak;
+          split_boot;
+          patch_cmdline "swiotlb=2048" "";
+          patch_cmdline "panic=5" "panic=5";
+          patch_cmdline "nmi_watchdog=panic" "";
+          patch_cmdline "sysctl.kernel.softlockup_panic=1" "";
+          patch_cmdline "ignore_loglevel" "";
+          patch_cmdline "log_buf_len=16M" "";
+          flash_boot;
+          flash_generic dtbo;
+          AK
+          fi
+          AK3_URL=https://github.com/osm0sis/AnyKernel3.git
+          AK3_COMMIT=41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+          git clone -q "$AK3_URL" "$GITHUB_WORKSPACE/AnyKernel3"
+          git -C "$GITHUB_WORKSPACE/AnyKernel3" archive "$AK3_COMMIT" META-INF LICENSE tools/ak3-core.sh tools/busybox tools/magiskboot | tar -x -C "$GITHUB_WORKSPACE/ak3pack"
+          cd "$GITHUB_WORKSPACE/ak3pack"
 
           EDITION="${{ matrix.edition }}"
           KVER="${{ steps.compile.outputs.kver }}"
@@ -1292,57 +1358,9 @@ jobs:
           cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" ./Image
           cp "$GITHUB_WORKSPACE/dtb" ./dtb
           cp "$GITHUB_WORKSPACE/dtbo.img" ./dtbo.img
-
-          cat << EOF > anykernel.sh
-          ### AnyKernel3 script for ACK 6.18 on the POCO F4 (munch)
-          ## AnyKernel3 by osm0sis @ xda-developers
-
-          properties() { '
-          kernel.string=${LABEL}
-          do.devicecheck=1
-          do.modules=0
-          do.systemless=0
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=munch
-          device.name2=munchin
-          device.name3=
-          device.name4=
-          device.name5=
-          supported.versions=
-          supported.patchlevels=
-          supported.vendorpatchlevels=
-          '; } # end properties
-
-          ## boot: Image, the ramdisk of the slot stays
-          BLOCK=boot;
-          IS_SLOT_DEVICE=1;
-          SLOT_SELECT=active;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=0;
-          NO_MAGISK_CHECK=1;
-
-          . tools/ak3-core.sh;
-
-          split_boot;
-          flash_boot;
-
-          ## vendor_boot: dtb, the ramdisk of the slot stays
-          BLOCK=vendor_boot;
-          reset_ak;
-
-          split_boot;
-          # the command line of the stock kernel has a bounce buffer of 4 MiB only
-          patch_cmdline "swiotlb=2048" "";
-          patch_cmdline "panic=5" "panic=5";
-          # debug switches of older zips of this kernel
-          patch_cmdline "nmi_watchdog=panic" "";
-          patch_cmdline "sysctl.kernel.softlockup_panic=1" "";
-          flash_boot;
-
-          ## dtbo
-          flash_generic dtbo;
-          EOF
+          sed -i "s|^kernel.string=.*|kernel.string=${LABEL}|" anykernel.sh
+          grep -q "dtbo" anykernel.sh
+          test -s tools/busybox && test -s tools/magiskboot && test -s META-INF/com/google/android/update-binary
 
           zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" . -x "*.git*"
           (cd "$GITHUB_WORKSPACE" && sha256sum "$ZIP_NAME" > "${ZIP_NAME}.sha256")
@@ -1839,7 +1857,7 @@ jobs:
           {
             echo "### POCO F4 (munch) Kernel ${MAIN_KVER} (${BUILD_MODE})"
             echo "- **Branch:** \`${KERNEL_BRANCH}\`"
-            echo "- **Configs:** \`${{ inputs.base_defconfig }}\` + \`munch.fragment\` + camera=\`${{ inputs.enable_munch_camera }}\`"
+            echo "- **Configs:** \`gki_defconfig\` + \`munch.fragment\` + \`munch-camera.fragment\`"
             if [ -n "$MAIN_KSU_NAME" ]; then
               echo "- **KSU Driver:** \`${MAIN_KSU_NAME}\` (\`${EFF_KSU}\`, ref: \`${{ inputs.ksu_ref }}\`) — Version: \`${MAIN_KSU_VER}\` | Package: \`${MAIN_KSU_PKG}\` | Multi-Manager: \`${{ inputs.enable_multi_manager }}\`"
             else
