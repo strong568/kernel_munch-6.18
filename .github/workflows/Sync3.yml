@@ -47,10 +47,23 @@ jobs:
           - upstream_url: https://github.com/dumpcode404/kernel_munch-6.18.git
             upstream_branch: android17-6.18
             target_branch: android17-6.18-dumpcode404
+          - upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
+            upstream_branch: android17-6.18
+            target_branch: android17-6.18-Hyakei
+          - upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
+            upstream_branch: IPA/GSI
+            target_branch: IPA-GSI-Hyakei
     permissions:
       contents: write
 
     steps:
+      - name: Summary header
+        run: |
+          {
+            echo '## Sync mirrors'
+            echo '| Nguồn | Nhánh nguồn | Nhánh đích | SHA | Kết quả |'
+            echo '|---|---|---|---|---|'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Sync upstream branch to target branch
         env:
           GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
@@ -130,6 +143,7 @@ jobs:
           # 3. Nếu không đồng bộ tags và nhánh đã trùng commit mới nhất thì thoát sớm
           if [ "$SYNC_TAGS" != "true" ] && [ -n "$TARGET_SHA" ] && [ "$UPSTREAM_SHA" = "$TARGET_SHA" ]; then
             echo "Nhánh ${TARGET_BRANCH} đã trùng commit mới nhất (${UPSTREAM_SHA}). Bỏ qua sync."
+            echo "| ${UPSTREAM_URL} | ${UPSTREAM_BRANCH} | ${TARGET_BRANCH} | ${UPSTREAM_SHA} | đã trùng |" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
@@ -160,6 +174,8 @@ jobs:
               exit 1
             fi
           fi
+
+          echo "| ${UPSTREAM_URL} | ${UPSTREAM_BRANCH} | ${TARGET_BRANCH} | ${UPSTREAM_SHA} | đã sync |" >> "$GITHUB_STEP_SUMMARY"
 
           # 6. Đồng bộ tags (nếu bật sync_tags)
           if [ "$SYNC_TAGS" = "true" ]; then
