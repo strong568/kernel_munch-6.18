@@ -1358,7 +1358,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" ./Image
           cp "$GITHUB_WORKSPACE/dtb" ./dtb
           cp "$GITHUB_WORKSPACE/dtbo.img" ./dtbo.img
-          sed -i "s|^kernel.string=.*|kernel.string=${LABEL}|" anykernel.sh
+          LABEL_ESC=$(printf '%s' "$LABEL" | sed 's/[&|\\]/\\&/g'); sed -i "s|^kernel.string=.*|kernel.string=${LABEL_ESC}|" anykernel.sh
           grep -q "dtbo" anykernel.sh
           test -s tools/busybox && test -s tools/magiskboot && test -s META-INF/com/google/android/update-binary
 
