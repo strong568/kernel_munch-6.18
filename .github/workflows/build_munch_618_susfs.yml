@@ -625,12 +625,12 @@ jobs:
             # Gọi script tự động vá/giải xung đột SuSFS cho Linux 6.18 (tách riêng để tránh giới hạn 21k ký tự của GitHub Actions)
             KPATCH_SCRIPT=".github/scripts/port_susfs_kernel.py"
             if [ ! -f "$KPATCH_SCRIPT" ]; then
-              echo "Không thấy $KPATCH_SCRIPT trên nhánh build, lấy từ nhánh workflow (${{ github.ref_name }})..."
-              git fetch --depth=1 origin "${{ github.ref_name }}" 2>/dev/null || true
+              echo "Không thấy $KPATCH_SCRIPT trên nhánh build, lấy từ nhánh android17-6.18..."
+              git fetch --depth=1 origin android17-6.18 2>/dev/null || true
               if git show "FETCH_HEAD:.github/scripts/port_susfs_kernel.py" > "$GITHUB_WORKSPACE/port_susfs_kernel.py" 2>/dev/null; then
                 KPATCH_SCRIPT="$GITHUB_WORKSPACE/port_susfs_kernel.py"
               else
-                echo "::error::Không tìm thấy .github/scripts/port_susfs_kernel.py trên cả nhánh build lẫn nhánh workflow (${{ github.ref_name }})"
+                echo "::error::Không tìm thấy .github/scripts/port_susfs_kernel.py trên cả nhánh build lẫn nhánh android17-6.18"
                 exit 1
               fi
             fi
@@ -703,12 +703,12 @@ jobs:
           # Lấy port_susfs_ksu.py từ nhánh hiện tại; nếu không có (do chỉ để ở nhánh mặc định) thì lấy từ nhánh chạy workflow
           PORT_SCRIPT=".github/scripts/port_susfs_ksu.py"
           if [ ! -f "$PORT_SCRIPT" ]; then
-            echo "Không thấy $PORT_SCRIPT trên nhánh build, lấy từ nhánh workflow (${{ github.ref_name }})..."
-            git fetch --depth=1 origin "${{ github.ref_name }}" 2>/dev/null || true
+            echo "Không thấy $PORT_SCRIPT trên nhánh build, lấy từ nhánh android17-6.18..."
+            git fetch --depth=1 origin android17-6.18 2>/dev/null || true
             if git show "FETCH_HEAD:.github/scripts/port_susfs_ksu.py" > "$GITHUB_WORKSPACE/port_susfs_ksu.py" 2>/dev/null; then
               PORT_SCRIPT="$GITHUB_WORKSPACE/port_susfs_ksu.py"
             else
-              echo "::error::Không tìm thấy .github/scripts/port_susfs_ksu.py trên cả nhánh build lẫn nhánh workflow (${{ github.ref_name }})"
+              echo "::error::Không tìm thấy .github/scripts/port_susfs_ksu.py trên cả nhánh build lẫn nhánh android17-6.18"
               exit 1
             fi
           fi
