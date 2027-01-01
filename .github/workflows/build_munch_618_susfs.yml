@@ -18,7 +18,7 @@ on:
       kernel_branch:
         description: "Nhánh MÃ NGUỒN kernel cần build (khác nhánh chứa workflow yml khi dispatch; mặc định: android17-6.18)"
         required: true
-        default: "android17-6.18-olzhas0986"
+        default: "android17-6.18"
         type: choice
         options:
           - android17-6.18
@@ -1037,8 +1037,22 @@ jobs:
           } > "$OUT"
 
           FOUND=""; MISSING=""; COUNT=0
-          for NAME in KernelSU-Next KowSU MKSU RKSU ReSukiSU BakaSU Sukisu-nova noroiSU FinaSU MidoriSU; do
-            if grep -Fxq "$NAME" "$TMP" || grep -Fq "$NAME" "$TMP"; then
+          # Cây 6.18 nhúng hash manager trong apk_sign.c nhưng không nhúng tên,
+          # nên nhận diện bằng tên HOẶC hash chữ ký đã biết của từng manager.
+          # BakaSU và ReSukiSU dùng chung cert d3469712... nên cùng một hash.
+          for PAIR in \
+            "KernelSU-Next:79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7" \
+            "KowSU:484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588" \
+            "MKSU:7e0c6d7278a3bb8e364e0fcba95afaf3666cf5ff3c245a3b63c8833bd0445cc4" \
+            "RKSU:f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b" \
+            "ReSukiSU:d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64" \
+            "BakaSU:d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64" \
+            "Sukisu-nova:947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef" \
+            "noroiSU:cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba" \
+            "FinaSU:2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458" \
+            "MidoriSU:b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42"; do
+            NAME="${PAIR%%:*}"; HASH="${PAIR##*:}"
+            if grep -Fxq "$NAME" "$TMP" || grep -Fq "$NAME" "$TMP" || grep -Fxq "$HASH" "$TMP"; then
               echo "✅ $NAME" >> "$OUT"
               FOUND="${FOUND:+$FOUND }$NAME"; COUNT=$((COUNT+1))
             else
