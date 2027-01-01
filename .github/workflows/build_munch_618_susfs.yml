@@ -915,6 +915,19 @@ jobs:
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="$KBUILD_LOCALVERSION" olddefconfig
           echo "=== Active KSU / Multi-Manager / SuSFS / NoMount configs ==="
           grep -E "^CONFIG_(KSU|.*MULTI_MANAGER|SUSFS|FS_NOMOUNT|NOMOUNT|LTO|WERROR|LOCALVERSION|DEBUG_INFO_BTF|MUNCH_CAMERA|QCOM_KGSL)" out/.config || true
+          if [ "${{ inputs.enable_multi_manager }}" = "true" ] && [ "${{ matrix.ksu_variant }}" != "none" ]; then
+            KSU_REAL=$(readlink -f drivers/kernelsu)
+            if grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_REAL/Kconfig" 2>/dev/null; then
+              if ! grep -qx 'CONFIG_KSU_MULTI_MANAGER_SUPPORT=y' out/.config; then
+                echo "::error::enable_multi_manager=true nhưng CONFIG_KSU_MULTI_MANAGER_SUPPORT không sống qua olddefconfig (kiểm tra CONFIG_KSU/KSU_DISABLE_MANAGER)."
+                grep -E '^CONFIG_KSU|^# CONFIG_KSU' out/.config || true
+                exit 1
+              fi
+              echo "✅ CONFIG_KSU_MULTI_MANAGER_SUPPORT=y"
+            else
+              echo "::warning::Variant ${{ matrix.ksu_variant }} không khai KSU_MULTI_MANAGER_SUPPORT; gate Check Image sẽ kiểm chứng manager trong Image."
+            fi
+          fi
 
       - name: Compile Kernel (Image, DTB, DTBO)
         id: compile
@@ -978,7 +991,7 @@ jobs:
 
           ls -lh out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/dtb" "$GITHUB_WORKSPACE/dtbo.img"
 
-      - name: 🔍 Check Image (checkimg — 10 KSU managers)
+      - name: 🔍 Check Image (checkimg — 11 KSU managers)
         id: checkimg
         env:
           EDITION: ${{ matrix.edition }}
@@ -1033,7 +1046,7 @@ jobs:
             fi
             grep -iE "nomount|nm_version" "$TMP" | sort -u | head -n 20 || true
             echo ""
-            echo "=== 8. Gate 10 KSU managers ==="
+            echo "=== 8. Gate 11 KSU managers ==="
           } > "$OUT"
 
           FOUND=""; MISSING=""; COUNT=0
@@ -1050,7 +1063,8 @@ jobs:
             "Sukisu-nova:947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef" \
             "noroiSU:cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba" \
             "FinaSU:2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458" \
-            "MidoriSU:b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42"; do
+            "MidoriSU:b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42" \
+            "KernelSU-me.weishu.kernelsu:c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6"; do
             NAME="${PAIR%%:*}"; HASH="${PAIR##*:}"
             if grep -Fxq "$NAME" "$TMP" || grep -Fq "$NAME" "$TMP" || grep -Fxq "$HASH" "$TMP"; then
               echo "✅ $NAME" >> "$OUT"
@@ -1060,7 +1074,7 @@ jobs:
               MISSING="${MISSING:+$MISSING }$NAME"
             fi
           done
-          echo "Manager count: $COUNT/10" >> "$OUT"
+          echo "Manager count: $COUNT/11" >> "$OUT"
           [ -n "$MISSING" ] && echo "Thiếu: $MISSING" >> "$OUT"
           cat "$OUT"
           {
@@ -1071,7 +1085,7 @@ jobs:
           {
             echo "### 🔍 Check Image (checkimg) — \`${EDITION}\` / \`${KSU_VARIANT}\`"
             echo ""
-            echo "- **KSU managers:** **$COUNT/10**${MISSING:+ — thiếu: \`$MISSING\`}"
+            echo "- **KSU managers:** **$COUNT/11**${MISSING:+ — thiếu: \`$MISSING\`}"
             echo "- **Tìm thấy:** \`${FOUND:-không có}\`"
             echo ""
             echo '<details><summary>checkimg đầy đủ</summary>'
@@ -1083,11 +1097,11 @@ jobs:
             echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$EDITION" != "noroot" ] && [ "$KSU_VARIANT" != "none" ] && [ "$ENABLE_MULTI_MANAGER" = "true" ] && [ "$COUNT" -ne 10 ]; then
-            echo "::error title=Check Image FAILED (${EDITION})::Chỉ thấy $COUNT/10 KSU managers, thiếu: $MISSING"
+          if [ "$EDITION" != "noroot" ] && [ "$KSU_VARIANT" != "none" ] && [ "$ENABLE_MULTI_MANAGER" = "true" ] && [ "$COUNT" -ne 11 ]; then
+            echo "::error title=Check Image FAILED (${EDITION})::Chỉ thấy $COUNT/11 KSU managers, thiếu: $MISSING"
             exit 1
           fi
-          echo "✅ Check Image PASS: $COUNT/10 KSU managers (${EDITION})"
+          echo "✅ Check Image PASS: $COUNT/11 KSU managers (${EDITION})"
 
       - name: Parse & Report Driver Info (from Logs)
         id: drvinfo
