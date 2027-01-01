@@ -499,6 +499,54 @@ jobs:
             fi
           } 2>&1 | tee "$GITHUB_WORKSPACE/ksu_setup.log"
 
+      - name: Inject Multi-Manager (keep-intree thiếu symbol)
+        if: ${{ matrix.ksu_variant == 'keep-intree' && inputs.enable_multi_manager }}
+        working-directory: kernel
+        run: |
+          set -eo pipefail
+          KSU_REAL=$(readlink -f drivers/kernelsu)
+          if grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_REAL/Kconfig" 2>/dev/null; then
+            echo "In-tree KSU đã có KSU_MULTI_MANAGER_SUPPORT, giữ nguyên."
+            exit 0
+          fi
+          echo "In-tree KSU thiếu multi-manager (vd mirror olzhas0986), lấy apk_sign/throne_tracker từ android17-6.18..."
+          git fetch --depth=1 origin android17-6.18
+          git show FETCH_HEAD:drivers/kernelsu/manager/apk_sign.c > "$KSU_REAL/manager/apk_sign.c"
+          git show FETCH_HEAD:drivers/kernelsu/manager/throne_tracker.c > "$KSU_REAL/manager/throne_tracker.c"
+          python3 - "$KSU_REAL" << 'PYEOF'
+          import sys
+          from pathlib import Path
+          ksu = Path(sys.argv[1])
+          # Tương thích macro primary manager của cây đích (olzhas: EXPECTED_MANAGER_*/KSU_MANAGER_PACKAGE)
+          apk = ksu / "manager/apk_sign.c"
+          s = apk.read_text(encoding="utf-8")
+          if "EXPECTED_MANAGER_SIZE" not in s:
+              s = ("#ifndef EXPECTED_SIZE\n#ifdef EXPECTED_MANAGER_SIZE\n"
+                   "#define EXPECTED_SIZE EXPECTED_MANAGER_SIZE\n#define EXPECTED_HASH EXPECTED_MANAGER_HASH\n#endif\n#endif\n" + s)
+              apk.write_text(s, encoding="utf-8")
+          thr = ksu / "manager/throne_tracker.c"
+          s = thr.read_text(encoding="utf-8")
+          if "#ifndef KSU_PACKAGE_NAME" not in s:
+              s = ("#ifndef KSU_PACKAGE_NAME\n#ifdef KSU_MANAGER_PACKAGE\n"
+                   "#define KSU_PACKAGE_NAME KSU_MANAGER_PACKAGE\n#else\n"
+                   "#define KSU_PACKAGE_NAME \"me.weishu.kernelsu\"\n#endif\n#endif\n" + s)
+              thr.write_text(s, encoding="utf-8")
+          kcfg = ksu / "Kconfig"
+          s = kcfg.read_text(encoding="utf-8")
+          block = ("\nconfig KSU_MULTI_MANAGER_SUPPORT\n"
+                   "\tbool \"Multi KernelSU manager support\"\n"
+                   "\tdepends on KSU && !KSU_DISABLE_MANAGER\n"
+                   "\tdefault y\n"
+                   "\thelp\n"
+                   "\t  Allow multiple trusted KernelSU Manager APK signatures.\n")
+          idx = s.rfind("endmenu")
+          s = (s[:idx] + block + "\n" + s[idx:]) if idx >= 0 else (s + block)
+          kcfg.write_text(s, encoding="utf-8")
+          PYEOF
+          grep -q 'ksu_multi_manager_hashes' "$KSU_REAL/manager/apk_sign.c"
+          grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_REAL/Kconfig"
+          echo "✅ Đã inject multi-manager vào in-tree KSU"
+
       - name: Verify & Fix KernelSU Kbuild & Include Paths (Linux 6.18 O=out fix)
         if: ${{ matrix.ksu_variant != 'none' }}
         working-directory: kernel
