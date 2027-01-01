@@ -978,6 +978,103 @@ jobs:
 
           ls -lh out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/dtb" "$GITHUB_WORKSPACE/dtbo.img"
 
+      - name: 🔍 Check Image (checkimg — 10 KSU managers)
+        id: checkimg
+        env:
+          EDITION: ${{ matrix.edition }}
+          KSU_VARIANT: ${{ matrix.ksu_variant }}
+          ENABLE_MULTI_MANAGER: ${{ inputs.enable_multi_manager }}
+          ENABLE_SUSFS: ${{ matrix.enable_susfs }}
+          ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
+        run: |
+          set -uo pipefail
+          F="$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image"
+          OUT="$GITHUB_WORKSPACE/checkimg-${EDITION}.txt"
+          if [ ! -f "$F" ]; then
+            echo "::error::checkimg: không tìm thấy Image tại $F"
+            exit 1
+          fi
+          TMP=$(mktemp); CFG=$(mktemp)
+          trap 'rm -f "$TMP" "$CFG"' EXIT
+          strings "$F" > "$TMP"
+          {
+            echo "=== 1. Linux Version ==="
+            grep -m1 "Linux version " "$TMP" || true
+            echo ""
+            echo "=== 2. SuSFS Version ==="
+            grep -iE "susfs is initialized|susfs.*version|susfs.*v[0-9]|SUSFS_VERSION|susfs_show_version|CMD_SUSFS" "$TMP" | sort -u | head -n 20 || true
+            grep -oE "v2\.[0-9]+\.[0-9]+" "$TMP" | sort -u | head || true
+            echo ""
+            echo "=== 3. Tên nhánh KSU / Fork ==="
+            grep -iE "kernelsu-next|ksunext|sukisu-nova|sukisu|resukisu|noroisu|rksu|mksu|wksu|wildksu|bakasu|finasu|midorisu|kowsu|hypersu|multi-manager|finasu_matched" "$TMP" | sort -u | head -n 40 || true
+            echo ""
+            echo "=== 4. Driver / Git Tag & Phiên bản KSU / KPM ==="
+            grep -iE "welcome to KernelSU version|ksu_version|ksu version|kernelsu.*version|kpm.*version|v[0-9]+\.[0-9]+\.[0-9]+.*(@|ksu|suki|next|dirty)|3[0-9]{4}-[0-9a-f]{7}" "$TMP" | grep -v "chksum_offset" | sort -u | head -n 25 || true
+            echo ""
+            echo "=== 5. Hash chữ ký Manager (SHA-256) ==="
+            grep -E "^[0-9a-f]{64}$" "$TMP" | sort -u || true
+            echo ""
+            echo "=== 6. IKCONFIG (KSU / KPM / SUSFS / NOMOUNT) ==="
+            : > "$CFG"
+            for POS in $(grep -abo "IKCFG_ST" "$F" | cut -d: -f1); do
+              tail -c +$((POS+9)) "$F" | zcat 2>/dev/null > "$CFG" || true
+              grep -q "^CONFIG_" "$CFG" && break
+              : > "$CFG"
+            done
+            if [ -s "$CFG" ]; then
+              grep -E "^CONFIG_(KSU|KPM|NOMOUNT|SUSFS)" "$CFG" || true
+            else
+              echo "Không giải nén được IKCONFIG (chỉ thông tin, không gate)"
+            fi
+            echo ""
+            echo "=== 7. NoMount ==="
+            if [ -s "$CFG" ]; then
+              grep -E "^CONFIG_NOMOUNT(=|_)|^# CONFIG_NOMOUNT is not set" "$CFG" || echo "[IKCONFIG] Không thấy cờ CONFIG_NOMOUNT (chỉ thông tin, không gate)"
+            fi
+            grep -iE "nomount|nm_version" "$TMP" | sort -u | head -n 20 || true
+            echo ""
+            echo "=== 8. Gate 10 KSU managers ==="
+          } > "$OUT"
+
+          FOUND=""; MISSING=""; COUNT=0
+          for NAME in KernelSU-Next KowSU MKSU RKSU ReSukiSU BakaSU Sukisu-nova noroiSU FinaSU MidoriSU; do
+            if grep -Fxq "$NAME" "$TMP" || grep -Fq "$NAME" "$TMP"; then
+              echo "✅ $NAME" >> "$OUT"
+              FOUND="${FOUND:+$FOUND }$NAME"; COUNT=$((COUNT+1))
+            else
+              echo "❌ $NAME" >> "$OUT"
+              MISSING="${MISSING:+$MISSING }$NAME"
+            fi
+          done
+          echo "Manager count: $COUNT/10" >> "$OUT"
+          [ -n "$MISSING" ] && echo "Thiếu: $MISSING" >> "$OUT"
+          cat "$OUT"
+          {
+            echo "manager_count=$COUNT"
+            echo "managers_found=$FOUND"
+            echo "managers_missing=$MISSING"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### 🔍 Check Image (checkimg) — \`${EDITION}\` / \`${KSU_VARIANT}\`"
+            echo ""
+            echo "- **KSU managers:** **$COUNT/10**${MISSING:+ — thiếu: \`$MISSING\`}"
+            echo "- **Tìm thấy:** \`${FOUND:-không có}\`"
+            echo ""
+            echo '<details><summary>checkimg đầy đủ</summary>'
+            echo ""
+            echo '```text'
+            cat "$OUT"
+            echo '```'
+            echo ""
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$EDITION" != "noroot" ] && [ "$KSU_VARIANT" != "none" ] && [ "$ENABLE_MULTI_MANAGER" = "true" ] && [ "$COUNT" -ne 10 ]; then
+            echo "::error title=Check Image FAILED (${EDITION})::Chỉ thấy $COUNT/10 KSU managers, thiếu: $MISSING"
+            exit 1
+          fi
+          echo "✅ Check Image PASS: $COUNT/10 KSU managers (${EDITION})"
+
       - name: Parse & Report Driver Info (from Logs)
         id: drvinfo
         if: ${{ always() && !cancelled() }}
@@ -1413,6 +1510,9 @@ jobs:
             printf 'SUSFS_BRANCH=%q\n' "${SUSFS_BRANCH:-N/A}"
             printf 'NOMOUNT_ACTIVE=%q\n' "${NOMOUNT_ACTIVE:-false}"
             printf 'NOMOUNT_VER=%q\n' "${NOMOUNT_VER:-Off}"
+            printf 'CHECKIMG_MANAGER_COUNT=%q\n' "${{ steps.checkimg.outputs.manager_count }}"
+            printf 'CHECKIMG_MANAGERS_FOUND=%q\n' "${{ steps.checkimg.outputs.managers_found }}"
+            printf 'CHECKIMG_MANAGERS_MISSING=%q\n' "${{ steps.checkimg.outputs.managers_missing }}"
             printf 'ZIP_NAME=%q\n' "$ZIP_NAME"
             printf 'WORKFLOW_BRANCH=%q\n' "${{ github.ref_name }}"
             printf 'KERNEL_BRANCH=%q\n' "${{ needs.prepare_matrix.outputs.kernel_branch }}"
@@ -1432,6 +1532,7 @@ jobs:
             config-${{ matrix.edition }}.txt
             meta-${{ matrix.edition }}.env
             driver-log-${{ matrix.edition }}.txt
+            checkimg-${{ matrix.edition }}.txt
 
   fetch_managers:
     name: Fetch Latest KSU Manager APKs (Parallel)
