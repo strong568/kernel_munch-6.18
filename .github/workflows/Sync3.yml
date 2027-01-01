@@ -38,7 +38,7 @@ jobs:
             target_branch: android17-6.18-staging-olzhas0986
           - label: dumpcode404
             upstream_url: https://github.com/dumpcode404/kernel_munch-6.18.git
-            upstream_branch: android17-6.18
+            upstream_branch: main
             target_branch: android17-6.18-dumpcode404
           - label: Hyakei
             upstream_url: https://github.com/Hyakei/kernel_munch-6.18.git
