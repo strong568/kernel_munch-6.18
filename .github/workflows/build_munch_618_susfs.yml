@@ -22,7 +22,7 @@ on:
         type: choice
         options:
           - android17-6.18
-          - olzhash-dumpcode
+          - android17-6.18-dumpcode404
           - android17-6.18-olzhas0986
           - android17-6.18-staging-olzhas0986
           - android17-6.18-munch
