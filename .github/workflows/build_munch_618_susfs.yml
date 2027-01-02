@@ -1630,14 +1630,14 @@ jobs:
             "rsuntk/KernelSU"
             "tiann/KernelSU"
             "Baka-SU/BakaSU"
-            "SukiSU-Ultra/SukiSU-Ultra"
-            "ReSukiSU/ReSukiSU"
-            "backslashxx/KernelSU"
+            "SukiSU-Nova/SukiSU-Nova"
+            "RexxSU/KernelSU"
             "KernelSU-Next/KernelSU-Next"
-            "KOWX712/KernelSU"
             "midori01/KernelSU"
             "LyraVoid/FinaSU"
+            "HyperSU-Team/HyperSU"
             "re-noroi/KernelSU"
+            "5ec1cff/KernelSU"
           )
 
           # ----------------------------------------------------
@@ -1717,7 +1717,7 @@ jobs:
 
             if [ -n "$APK_URL" ]; then
               case "$repo" in
-                "SukiSU-Ultra/SukiSU-Ultra")
+                "SukiSU-Nova/SukiSU-Nova")
                   FILE_NAME="Release_SukiSU_${RAW_FILE_NAME}"
                   ;;
                 "ReSukiSU/ReSukiSU")
@@ -1760,12 +1760,12 @@ jobs:
           # 2. Lấy APK Action đặc thù từ Baka-SU/BakaSU (BakaSU, ReSukiSU, Spoofed)
           # ----------------------------------------------------
           echo "========================================"
-          echo "[*] Fetching Actions Runs from Baka-SU/BakaSU (Success & Main branch only)..."
+          echo "[*] Fetching Actions Runs from Baka-SU/BakaSU (completed ke ca run do, main branch)..."
 
           BAKA_RUNS_JSON=$(curl -sL \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&conclusion=success&branch=main&per_page=30" || true)
+            "https://api.github.com/repos/Baka-SU/BakaSU/actions/runs?status=completed&branch=main&per_page=30" || true)
 
           FOUND_BAKA=0
           FOUND_RESUKI=0
@@ -1852,92 +1852,108 @@ jobs:
           # 3. Hàm quét Actions Artifacts chung cho tất cả các repo còn lại
           # ----------------------------------------------------
           fetch_latest_action_apk() {
-            local REPO="$1"
-            local PREFIX="$2"
-
-            echo "========================================"
-            echo "[*] Fetching latest Actions artifact from $REPO..."
-
+          local REPO="$1" LABEL="$2" ART_RE="" WF_RE=""
+            # Logic fetch manager chuan (tu multi ksu manager #16, lay duoc KowSU 32818):
+            # KHONG loc conclusion=success -- run do o job khac (lkm/ksud) van co the
+            # upload artifact manager dung duoc (vd KOWX712 run failure 52997133434).
+            # Soi run completed moi nhat (xanh + do), artifact chua het han, chi nhan
+            # apk release that o run do; lay ca ung vien success + failure roi so
+            # versionCode trong ten apk, giu ban cao hon (run do moi hon chua chac
+            # code moi hon, vd KernelSU-Next failure 33814 < success 33821).
             local RUNS_JSON
-            RUNS_JSON=$(curl -sL \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${REPO}/actions/runs?status=completed&conclusion=success&per_page=15" || true)
-
+            RUNS_JSON=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/actions/runs?status=completed&per_page=30" || true)
             local MSG
             MSG=$(echo "$RUNS_JSON" | jq -r '.message // empty' 2>/dev/null || true)
             if [ -n "$MSG" ]; then
-              echo "Skipping Actions for $REPO (API Message: $MSG)"
-              return
+              echo "⚠️ ${LABEL} (${REPO}): bo qua Actions (API: $MSG)"
+              return 0
             fi
-
-            local FOUND=0
-            for RUN_ID in $(echo "$RUNS_JSON" | jq -r '.workflow_runs[]? | select(.event != "pull_request") | .id' 2>/dev/null || true); do
-              [ "$FOUND" -eq 1 ] && break
+            local FOUND=0 FOUND_SUCCESS=0 FOUND_FAILURE=0 BEST_VER=-1 BEST_CONCLUSION="" BEST_FILE=""
+            local RUN_ID RUN_CONCLUSION
+            while read -r RUN_ID RUN_CONCLUSION; do
+              [ "$FOUND_SUCCESS" -eq 1 ] && break
               [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ] && continue
-
-              local ART_JSON
-              ART_JSON=$(curl -sL \
-                -H "Authorization: Bearer $GH_TOKEN" \
-                -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts" || true)
-
-              local DL_URL
-              DL_URL=$(echo "$ART_JSON" | jq -r '
-                [ .artifacts[]? | select(.expired == false and (.name | test("manager|apk|ksu|sukisu|finasu|midori"; "i"))) ]
-                | first | .archive_download_url // empty
-              ' 2>/dev/null || true)
-
-              if [ -n "$DL_URL" ]; then
-                echo "[*] Found valid artifact in Run ID: $RUN_ID. Downloading..."
-                local TMP_ZIP="temp_act_$$.zip"
-                local TMP_DIR="ext_act_$$"
-
-                if curl -fLSs \
-                  -H "Authorization: Bearer $GH_TOKEN" \
-                  -H "Accept: application/vnd.github+json" \
-                  -o "$TMP_ZIP" \
-                  "$DL_URL" && [ -s "$TMP_ZIP" ]; then
-                  mkdir -p "$TMP_DIR"
-                  if unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/"; then
-                    local TARGET_APK
-                    TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | grep -iE "arm64-v8a|arm64" | head -n 1 || true)
-                    [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" | head -n 1 || true)
-                    [ -z "$TARGET_APK" ] && TARGET_APK=$(find "$TMP_DIR" -type f -name "*.apk" | head -n 1 || true)
-
-                    if [ -n "$TARGET_APK" ]; then
-                      local ORIG_NAME
-                      ORIG_NAME=$(basename "$TARGET_APK")
-                      local FINAL_NAME="Action_${PREFIX}_${ORIG_NAME}"
-                      cp "$TARGET_APK" "apk_output/$FINAL_NAME"
-                      echo "Saved Action APK: apk_output/$FINAL_NAME"
-                      FOUND=1
-                    else
-                      echo "Zip from Run ID $RUN_ID had no .apk inside."
-                    fi
-                  fi
-                  rm -rf "$TMP_DIR"
+              if [ "$FOUND_FAILURE" -eq 1 ] && [ "$RUN_CONCLUSION" != "success" ]; then continue; fi
+              local ART_JSON DL_URL ART_NAME
+              ART_JSON=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100" || true)
+              DL_URL=""; ART_NAME=""
+              read -r DL_URL ART_NAME <<< "$(echo "$ART_JSON" | jq -r --arg re "$ART_RE" '
+                [ .artifacts[]? | select(.expired == false)
+                  | . + {_p: (if .name == "manager" then 0
+                               elif ($re != "" and (.name | test($re; "i"))) and (.name | test("gradle|debug"; "i") | not) then 1
+                               elif ($re == "" and (.name | test("manager|apk|ksu|sukisu|finasu|midori"; "i"))) and (.name | test("gradle|debug"; "i") | not) then 1
+                               else 99 end)}
+                  | select(._p < 99) ]
+                | sort_by(._p) | first
+                | if . then "\(.archive_download_url) \(.name)" else empty end
+              ' 2>/dev/null)" || true
+              [ -z "$DL_URL" ] && continue
+              echo "[*] ${LABEL}: artifact '$ART_NAME' run $RUN_ID (conclusion=$RUN_CONCLUSION)"
+              local TMP_ZIP="temp_act_${LABEL}_$$.zip" TMP_DIR="temp_act_${LABEL}_$$_dir"
+              curl -fLSs -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "$TMP_ZIP" "$DL_URL" || true
+              if [ -s "$TMP_ZIP" ]; then
+                mkdir -p "$TMP_DIR"
+                unzip -q -o "$TMP_ZIP" -d "$TMP_DIR/" || true
+                local TARGET_APK="" BEST_APK_VER=-1 APK_LIST cand cand_ver
+                APK_LIST=$(find "$TMP_DIR" -type f -iname "*release*.apk" | grep -v -i "debug" || true)
+                if [ -z "$APK_LIST" ] && [ "$RUN_CONCLUSION" = "success" ]; then
+                  APK_LIST=$(find "$TMP_DIR" -type f -name "*.apk" | grep -v -i "debug" || true)
                 fi
-                rm -f "$TMP_ZIP"
+                if echo "$APK_LIST" | grep -qiE "arm64-v8a|arm64"; then
+                  APK_LIST=$(echo "$APK_LIST" | grep -iE "arm64-v8a|arm64" || true)
+                fi
+                while IFS= read -r cand; do
+                  [ -z "$cand" ] && continue
+                  cand_ver=$(basename "$cand" | grep -oE '_[0-9]{4,}-release' | head -n 1 | tr -cd '0-9' || true)
+                  [ -z "$cand_ver" ] && cand_ver=0
+                  if [ "$cand_ver" -gt "$BEST_APK_VER" ]; then
+                    BEST_APK_VER="$cand_ver"; TARGET_APK="$cand"
+                  fi
+                done <<< "$APK_LIST"
+                if [ -n "$TARGET_APK" ]; then
+                  local ORIG_NAME CAND_VER
+                  ORIG_NAME=$(basename "$TARGET_APK")
+                  CAND_VER=$(echo "$ORIG_NAME" | grep -oE '_[0-9]{4,}-release' | head -n 1 | tr -cd '0-9' || true)
+                  [ -z "$CAND_VER" ] && CAND_VER=$(echo "$ORIG_NAME" | grep -oE '_[0-9]{4,}([-.]|$)' | tail -n 1 | tr -cd '0-9' || true)
+                  [ -z "$CAND_VER" ] && CAND_VER=0
+                  echo "[*] ${LABEL}: ung vien $ORIG_NAME (versionCode=$CAND_VER, conclusion=$RUN_CONCLUSION, run=$RUN_ID)"
+                  if [ "$CAND_VER" -gt "$BEST_VER" ] || { [ "$CAND_VER" -eq "$BEST_VER" ] && [ "$RUN_CONCLUSION" = "success" ] && [ "$BEST_CONCLUSION" != "success" ]; }; then
+                    [ -n "$BEST_FILE" ] && rm -f "apk_output/$BEST_FILE"
+                    BEST_FILE="Action_${LABEL}_${ORIG_NAME}"
+                    mkdir -p "apk_output"
+                    cp "$TARGET_APK" "apk_output/$BEST_FILE"
+                    BEST_VER="$CAND_VER"; BEST_CONCLUSION="$RUN_CONCLUSION"
+                    echo "✅ ${LABEL}: apk_output/$BEST_FILE (run $RUN_ID, conclusion=$RUN_CONCLUSION)"
+                  else
+                    echo "[*] ${LABEL}: giu ban da luu $BEST_FILE (versionCode=$BEST_VER)"
+                  fi
+                  FOUND=1
+                  if [ "$RUN_CONCLUSION" = "success" ]; then FOUND_SUCCESS=1; else FOUND_FAILURE=1; fi
+                else
+                  echo "⚠️ ${LABEL}: artifact run $RUN_ID (conclusion=$RUN_CONCLUSION) khong co apk release dung duoc, thu run cu hon"
+                fi
+                rm -rf "$TMP_DIR"
               fi
-            done
-
+              rm -f "$TMP_ZIP"
+            done < <(echo "$RUNS_JSON" | jq -r --arg re "$WF_RE" '.workflow_runs[]? | select(.event != "pull_request") | select(.name | test($re; "i")) | "\(.id) \(.conclusion // "unknown")"' 2>/dev/null || true)
             if [ "$FOUND" -eq 0 ]; then
-              echo "No active APK artifact found in recent runs of $REPO"
+              echo "⚠️ ${LABEL} (${REPO}): khong run completed nao co artifact manager chua het han chua apk dung duoc"
             fi
+            return 0
           }
 
           ACTION_REPOS=(
             "tiann/KernelSU:tiann"
             "rsuntk/KernelSU:rsuntk"
-            "SukiSU-Ultra/SukiSU-Ultra:SukiSU"
-            "ReSukiSU/ReSukiSU:ReSukiSU"
-            "backslashxx/KernelSU:backslashxx"
+            "SukiSU-Nova/SukiSU-Nova:SukiSU"
+            "RexxSU/KernelSU:RexxSU"
             "KernelSU-Next/KernelSU-Next:KernelSU_Next"
             "KOWX712/KernelSU:KOWX"
             "midori01/KernelSU:midori01"
             "LyraVoid/FinaSU:FinaSU"
-            "re-noroi/KernelSU:NoroiSU"
+            "HyperSU-Team/HyperSU:HyperSU"
+            "re-noroi/KernelSU:noroiSU"
+            "5ec1cff/KernelSU:MKSU"
           )
 
           for entry in "${ACTION_REPOS[@]}"; do
