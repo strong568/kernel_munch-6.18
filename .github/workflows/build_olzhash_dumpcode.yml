@@ -1023,25 +1023,75 @@ jobs:
               "official-ksu": "Official KernelSU",
           }
           ksu_name = name_map.get(variant, variant)
+          ksu_tag = variant
           ksu_real = (kdir / "drivers/kernelsu").resolve() if (kdir / "drivers/kernelsu").exists() else None
 
           if variant == "keep-intree":
-              probe = ksu_log + "\n" + "\n".join(banner_lines)
-              if ksu_real:
-                  probe += "\n" + read_text(ksu_real / "Kconfig") + "\n" + read_text(ksu_real / "Kbuild")
-              for kw, label in [
-                  ("FinaSU", "FinaSU (in-tree)"),
-                  ("ReSukiSU", "ReSukiSU (in-tree)"),
-                  ("SukiSU", "SukiSU-Ultra (in-tree)"),
-                  ("KernelSU-Next", "KernelSU-Next (in-tree)"),
-                  ("BakaSU", "BakaSU (in-tree)"),
-                  ("NoroiSU", "NoroiSU (in-tree)"),
-              ]:
-                  if re.search(kw, probe, re.I):
-                      ksu_name = label
+              # Đọc đúng tên driver in-tree từ cây nguồn/log để đặt tên file,
+              # thay nhãn chung keep-intree (vd nhánh dumpcode404 là BakaSU,
+              # olzhas là KernelSU-Next, android17-6.18 là KernelSU gốc).
+              # KHÔNG grep tên manager bất kỳ trong Kconfig: phần help
+              # multi-manager liệt kê mọi manager nên bắt nhầm (cây KernelSU
+              # gốc từng bị gọi là FinaSU). Tín hiệu mạnh -> yếu: remote của
+              # submodule/clone, REPO_NAME trong Kbuild, banner
+              # "$(info -- <Tên> ...)" của Kbuild/build.log, package manager
+              # không mơ hồ trong log setup, cuối cùng là KernelSU gốc.
+              detected = ""
+              slug_map = [
+                  ("baka-su/bakasu", "BakaSU"),
+                  ("kernelsu-next/kernelsu-next", "KernelSU-Next"),
+                  ("lyravoid/finasu", "FinaSU"),
+                  ("resukisu/resukisu", "ReSukiSU"),
+                  ("sukisu", "SukiSU-Ultra"),
+                  ("re-noroi/kernelsu", "NoroiSU"),
+                  ("midori01/kernelsu", "MidoriSU"),
+                  ("kowx712/kernelsu", "KowSU"),
+                  ("rsuntk/kernelsu", "RKSU"),
+                  ("tiann/kernelsu", "KernelSU"),
+              ]
+              m = re.search(r"^KSU_GIT_REMOTE=(\S+)$", ksu_log, re.M)
+              remote = m.group(1).lower() if m else ""
+              for slug, label in slug_map:
+                  if slug in remote:
+                      detected = label
                       break
-              else:
-                  ksu_name = "KernelSU (in-tree)"
+              kbuild_txt = ""
+              if ksu_real:
+                  kbuild_txt = read_text(ksu_real / "Kbuild") + "\n" + read_text(ksu_real / "Makefile")
+              if not detected:
+                  m = re.search(r"^REPO_NAME\s*:?=\s*([A-Za-z0-9_.-]+)", kbuild_txt, re.M)
+                  if m:
+                      detected = m.group(1)
+              if not detected:
+                  banner = "\n".join(banner_lines) + "\n" + kbuild_txt
+                  for kw, label in [
+                      ("KernelSU-Next", "KernelSU-Next"),
+                      ("FinaSU", "FinaSU"),
+                      ("BakaSU", "BakaSU"),
+                      ("ReSukiSU", "ReSukiSU"),
+                      ("SukiSU", "SukiSU-Ultra"),
+                      ("NoroiSU", "NoroiSU"),
+                      ("MidoriSU", "MidoriSU"),
+                      ("KowSU", "KowSU"),
+                  ]:
+                      if re.search(rf"--\s*{re.escape(kw)}\b[^\n]*(?:version|manager|dcache)", banner, re.I):
+                          detected = label
+                          break
+              if not detected:
+                  pkg_map = {
+                      "me.yuki.fina": "FinaSU",
+                      "com.sukisu.nova": "SukiSU-Ultra",
+                      "com.noroi.supermanager": "NoroiSU",
+                      "com.midori.supermanager": "MidoriSU",
+                  }
+                  m = re.search(r"^KSU_MANAGER_PKG=([a-z][a-z0-9_.]*)$", ksu_log, re.M)
+                  if m:
+                      detected = pkg_map.get(m.group(1), "")
+              if not detected:
+                  detected = "KernelSU"
+              ksu_tag = re.sub(r"[^A-Za-z0-9_.-]+", "-", detected)
+              ksu_name = f"{detected} (in-tree)"
+              print(f"KSU in-tree detected: {detected} (file tag={ksu_tag})")
 
           ksu_ver_code = ""
           ksu_ver_tag = ""
@@ -1253,6 +1303,7 @@ jobs:
               with open(out_path, "a", encoding="utf-8") as of:
                   for k, v in {
                       "ksu_name": ksu_name,
+                      "ksu_tag": ksu_tag,
                       "ksu_ver": ksu_ver,
                       "ksu_pkg": ksu_pkg,
                       "susfs_ver": susfs_ver,
@@ -1283,7 +1334,9 @@ jobs:
 
           EDITION="${{ matrix.edition }}"
           KVER="${{ steps.compile.outputs.kver }}"
-          KSU_TAG="${{ matrix.ksu_variant }}"
+          KSU_VARIANT_IN="${{ matrix.ksu_variant }}"
+          KSU_TAG="${{ steps.drvinfo.outputs.ksu_tag }}"
+          [ -n "$KSU_TAG" ] || KSU_TAG="$KSU_VARIANT_IN"
           KSU_NAME="${{ steps.drvinfo.outputs.ksu_name }}"
           KSU_VER="${{ steps.drvinfo.outputs.ksu_ver }}"
           KSU_PKG="${{ steps.drvinfo.outputs.ksu_pkg }}"
@@ -1319,7 +1372,8 @@ jobs:
           {
             printf 'EDITION=%q\n' "$EDITION"
             printf 'KVER=%q\n' "$KVER"
-            printf 'KSU_VARIANT=%q\n' "$KSU_TAG"
+            printf 'KSU_VARIANT=%q\n' "$KSU_VARIANT_IN"
+            printf 'KSU_DRIVER_TAG=%q\n' "$KSU_TAG"
             printf 'KSU_DRIVER_NAME=%q\n' "${KSU_NAME:-$KSU_TAG}"
             printf 'KSU_DRIVER_VER=%q\n' "${KSU_VER:-N/A}"
             printf 'KSU_MANAGER_PKG=%q\n' "${KSU_PKG:-N/A}"
@@ -1753,6 +1807,9 @@ jobs:
           BUILT_EDITIONS=()
           MAIN_KVER=""
           MAIN_KSU_NAME=""
+          MAIN_KSU_TAG=""
+          KSU_TAG_SUSFS=""
+          KSU_TAG_NOSUSFS=""
           MAIN_KSU_VER=""
           MAIN_KSU_PKG=""
           MAIN_SUSFS_STR="Off"
@@ -1766,10 +1823,15 @@ jobs:
             source "$META"
             [ -z "$MAIN_KVER" ] && MAIN_KVER="$KVER"
 
-            if [ "$KSU_VARIANT" != "none" ] && [ -z "$MAIN_KSU_NAME" ]; then
-              MAIN_KSU_NAME="${KSU_DRIVER_NAME:-$KSU_VARIANT}"
-              MAIN_KSU_VER="${KSU_DRIVER_VER:-unknown}"
-              MAIN_KSU_PKG="${KSU_MANAGER_PKG:-unknown}"
+            if [ "$KSU_VARIANT" != "none" ]; then
+              if [ "$ed" = "ksu-susfs" ]; then KSU_TAG_SUSFS="${KSU_DRIVER_TAG:-$KSU_VARIANT}"; fi
+              if [ "$ed" = "ksu-nosusfs" ]; then KSU_TAG_NOSUSFS="${KSU_DRIVER_TAG:-$KSU_VARIANT}"; fi
+              if [ -z "$MAIN_KSU_NAME" ] || [ "$ed" = "ksu-susfs" ]; then
+                MAIN_KSU_NAME="${KSU_DRIVER_NAME:-$KSU_VARIANT}"
+                MAIN_KSU_TAG="${KSU_DRIVER_TAG:-$KSU_VARIANT}"
+                MAIN_KSU_VER="${KSU_DRIVER_VER:-unknown}"
+                MAIN_KSU_PKG="${KSU_MANAGER_PKG:-unknown}"
+              fi
             fi
 
             if [ "$SUSFS_ACTIVE" = "true" ]; then
@@ -1851,12 +1913,17 @@ jobs:
             } >> "$NOTES_FILE"
           fi
 
+          TITLE_KSU="${MAIN_KSU_TAG:-$EFF_KSU}"
           if [ "$BUILD_MODE" = "all-3" ] && [ "$KERNEL_COUNT" -eq 3 ]; then
-            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — NoRoot + ${EFF_KSU} (SuSFS & NoSuSFS)"
+            if [ -n "$KSU_TAG_SUSFS" ] && [ -n "$KSU_TAG_NOSUSFS" ] && [ "$KSU_TAG_SUSFS" != "$KSU_TAG_NOSUSFS" ]; then
+              REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — NoRoot + ${KSU_TAG_SUSFS}-SuSFS + ${KSU_TAG_NOSUSFS}-NoSuSFS"
+            else
+              REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — NoRoot + ${TITLE_KSU} (SuSFS & NoSuSFS)"
+            fi
           elif [ "$BUILD_RESULT" != "success" ]; then
             REL_TITLE="POCO F4 (munch) ${MAIN_KVER} — Partial (${BUILT_STR})"
           else
-            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} (${EFF_KSU})"
+            REL_TITLE="POCO F4 (munch) ${MAIN_KVER} (${TITLE_KSU})"
           fi
 
           echo "Publishing release $TAG with ${#ASSETS[@]} assets (${KERNEL_COUNT} kernels + ${APK_COUNT} APKs)..."
