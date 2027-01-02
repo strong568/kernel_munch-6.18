@@ -1230,7 +1230,7 @@ jobs:
             echo "=== 8. Gate 11 KSU managers ==="
           } > "$OUT"
 
-          FOUND=""; MISSING=""; COUNT=0
+          FOUND=""; MISSING=""; COUNT=0; ROWS=""
           # Cây 6.18 nhúng hash manager trong apk_sign.c nhưng không nhúng tên,
           # nên nhận diện bằng tên HOẶC hash chữ ký đã biết của từng manager.
           # BakaSU và ReSukiSU dùng chung cert d3469712... nên cùng một hash.
@@ -1247,11 +1247,20 @@ jobs:
             "MidoriSU:b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42" \
             "KernelSU-me.weishu.kernelsu:c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6"; do
             NAME="${PAIR%%:*}"; HASH="${PAIR##*:}"
-            if grep -Fxq "$NAME" "$TMP" || grep -Fq "$NAME" "$TMP" || grep -Fxq "$HASH" "$TMP"; then
-              echo "✅ $NAME" >> "$OUT"
+            NAME_MATCH=0; HASH_MATCH=0
+            grep -Fq "$NAME" "$TMP" && NAME_MATCH=1
+            grep -Fxq "$HASH" "$TMP" && HASH_MATCH=1
+            if [ "$NAME_MATCH" = 1 ] && [ "$HASH_MATCH" = 1 ]; then VIA="tên+hash"
+            elif [ "$HASH_MATCH" = 1 ]; then VIA="hash"
+            elif [ "$NAME_MATCH" = 1 ]; then VIA="tên"
+            else VIA=""; fi
+            if [ -n "$VIA" ]; then
+              echo "✅ $NAME — $HASH (khớp: $VIA)" >> "$OUT"
+              ROWS="${ROWS}| ✅ $NAME | \`$HASH\` | $VIA |"$'\n'
               FOUND="${FOUND:+$FOUND }$NAME"; COUNT=$((COUNT+1))
             else
-              echo "❌ $NAME" >> "$OUT"
+              echo "❌ $NAME — $HASH (thiếu cả tên lẫn hash)" >> "$OUT"
+              ROWS="${ROWS}| ❌ $NAME | \`$HASH\` | thiếu |"$'\n'
               MISSING="${MISSING:+$MISSING }$NAME"
             fi
           done
@@ -1268,6 +1277,10 @@ jobs:
             echo ""
             echo "- **KSU managers:** **$COUNT/11**${MISSING:+ — thiếu: \`$MISSING\`}"
             echo "- **Tìm thấy:** \`${FOUND:-không có}\`"
+            echo ""
+            echo "| Manager | Hash chữ ký (SHA-256) | Khớp |"
+            echo "|---|---|---|"
+            printf '%s' "$ROWS"
             echo ""
             echo '<details><summary>checkimg đầy đủ</summary>'
             echo ""
