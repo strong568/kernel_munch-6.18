@@ -320,11 +320,20 @@ jobs:
 
             case "$VARIANT" in
               keep-intree)
+                if [ ! -f drivers/kernelsu/Kconfig ] && [ -f .gitmodules ]; then
+                  echo "Init submodule KernelSU (vd mirror dumpcode404/Hyakei)..."
+                  git submodule update --init --recursive || true
+                fi
                 if [ "$ENABLE_SUSFS" != "true" ] && grep -Eq '^config[[:space:]]+KSU_SUSFS\b' drivers/kernelsu/Kconfig 2>/dev/null; then
                   echo "In-tree drivers/kernelsu has SuSFS baked in, restoring clean non-SuSFS KSU v3 (preserving multi-manager hashes) for ksu-nosusfs..."
                   mkdir -p "$GITHUB_WORKSPACE/mm_bak"
-                  cp drivers/kernelsu/manager/apk_sign.c "$GITHUB_WORKSPACE/mm_bak/apk_sign.c"
-                  cp drivers/kernelsu/manager/throne_tracker.c "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c"
+                  if grep -q 'ksu_multi_manager_hashes' drivers/kernelsu/manager/apk_sign.c 2>/dev/null; then
+                    cp drivers/kernelsu/manager/apk_sign.c "$GITHUB_WORKSPACE/mm_bak/apk_sign.c"
+                    cp drivers/kernelsu/manager/throne_tracker.c "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c"
+                  else
+                    echo "apk_sign in-tree không cùng họ bảng hash android17-6.18 (vd BakaSU submodule); không backup, bước Inject sẽ bổ sung manager thiếu trên cây đích."
+                    : > "$GITHUB_WORKSPACE/mm_bak/.skip"
+                  fi
                   if git fetch --depth=1 origin android17-6.18 2>/dev/null \
                     && git cat-file -e FETCH_HEAD:drivers/kernelsu/Kconfig 2>/dev/null \
                     && ! git show FETCH_HEAD:drivers/kernelsu/Kconfig | grep -Eq '^config[[:space:]]+KSU_SUSFS\b'; then
@@ -335,8 +344,10 @@ jobs:
                     curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s main
                   fi
                   KSU_TARGET=$(readlink -f drivers/kernelsu)
-                  cp "$GITHUB_WORKSPACE/mm_bak/apk_sign.c" "$KSU_TARGET/manager/apk_sign.c"
-                  cp "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c" "$KSU_TARGET/manager/throne_tracker.c"
+                  if [ -f "$GITHUB_WORKSPACE/mm_bak/apk_sign.c" ]; then
+                    cp "$GITHUB_WORKSPACE/mm_bak/apk_sign.c" "$KSU_TARGET/manager/apk_sign.c"
+                    cp "$GITHUB_WORKSPACE/mm_bak/throne_tracker.c" "$KSU_TARGET/manager/throne_tracker.c"
+                  fi
                   if ! grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_TARGET/Kconfig"; then
                     python3 - "$KSU_TARGET/Kconfig" << 'PYEOF'
           import sys
@@ -499,25 +510,143 @@ jobs:
             fi
           } 2>&1 | tee "$GITHUB_WORKSPACE/ksu_setup.log"
 
-      - name: Inject Multi-Manager (keep-intree thiếu symbol)
-        if: ${{ matrix.ksu_variant == 'keep-intree' && inputs.enable_multi_manager }}
+      - name: Inject Multi-Manager (bổ sung manager thiếu, mọi variant)
+        if: ${{ matrix.ksu_variant != 'none' && inputs.enable_multi_manager }}
         working-directory: kernel
+        env:
+          KSU_VARIANT: ${{ matrix.ksu_variant }}
         run: |
           set -eo pipefail
-          KSU_REAL=$(readlink -f drivers/kernelsu)
-          if grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_REAL/Kconfig" 2>/dev/null; then
-            echo "In-tree KSU đã có KSU_MULTI_MANAGER_SUPPORT, giữ nguyên."
-            exit 0
+          # Nhánh mirror dumpcode404/Hyakei: drivers/kernelsu là symlink vào
+          # submodule KernelSU (BakaSU) chưa init sau checkout shallow.
+          if [ ! -f drivers/kernelsu/Kconfig ] && [ -f .gitmodules ]; then
+            echo "Init submodule KernelSU cho keep-intree..."
+            git submodule update --init --recursive || true
           fi
-          echo "In-tree KSU thiếu multi-manager (vd mirror olzhas0986), lấy apk_sign/throne_tracker từ android17-6.18..."
-          git fetch --depth=1 origin android17-6.18
-          git show FETCH_HEAD:drivers/kernelsu/manager/apk_sign.c > "$KSU_REAL/manager/apk_sign.c"
-          git show FETCH_HEAD:drivers/kernelsu/manager/throne_tracker.c > "$KSU_REAL/manager/throne_tracker.c"
-          python3 - "$KSU_REAL" << 'PYEOF'
+          KSU_REAL=$(readlink -f drivers/kernelsu)
+          echo "Inject multi-manager: variant=$KSU_VARIANT KSU_REAL=$KSU_REAL"
+          set +e
+          python3 - "$KSU_REAL" "$KSU_VARIANT" << 'PYEOF'
+          import re, sys
+          from pathlib import Path
+          ksu = Path(sys.argv[1]); variant = sys.argv[2] if len(sys.argv) > 2 else "keep-intree"
+          # 11 manager gate Check Image: (tên, cert size, cert sha256). BakaSU/ReSukiSU chung cert.
+          REQUIRED = [
+              ("KernelSU-Next", 0x3e6, "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7"),
+              ("KowSU", 0x375, "484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588"),
+              ("MKSU", 0x180, "7e0c6d7278a3bb8e364e0fcba95afaf3666cf5ff3c245a3b63c8833bd0445cc4"),
+              ("RKSU", 0x396, "f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b"),
+              ("ReSukiSU", 0x377, "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64"),
+              ("BakaSU", 0x377, "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64"),
+              ("Sukisu-nova", 0x35c, "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef"),
+              ("noroiSU", 0x37c, "cb4c3be2293943b82bd85c77a93c2317d34b99b8dc1b323b75ff8cebb4b2c2ba"),
+              ("FinaSU", 0x2cc, "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"),
+              ("MidoriSU", 0x368, "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42"),
+              ("KernelSU-me.weishu.kernelsu", 0x33b, "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6"),
+          ]
+          apk_p = ksu / "manager/apk_sign.c"
+          if not apk_p.is_file():
+              print(f"::error::Không thấy {apk_p} (variant={variant}); không bổ sung manager được.")
+              sys.exit(1)
+          apk = apk_p.read_text(encoding="utf-8")
+          extra = ""
+          for rel in ("manager/manager_sign.h", "manager/apk_sign.h"):
+              p = ksu / rel
+              if p.is_file():
+                  extra += p.read_text(encoding="utf-8", errors="ignore")
+          present = set(re.findall(r'"([0-9a-f]{64})"', apk + extra))
+          missing = [(n, s, h) for n, s, h in REQUIRED if h not in present]
+          # BakaSU/ReSukiSU chung cert: hash có mặt là cả hai có mặt
+          seen = set(); uniq = []
+          for n, s, h in missing:
+              if h not in seen:
+                  seen.add(h); uniq.append((n, s, h))
+          missing = uniq
+          kcfg_p = ksu / "Kconfig"
+          kcfg = kcfg_p.read_text(encoding="utf-8") if kcfg_p.is_file() else ""
+          has_symbol = bool(re.search(r"^config\s+KSU_MULTI_MANAGER_SUPPORT\b", kcfg, re.M))
+          has_dynamic = bool(re.search(r"^config\s+KSU_DYNAMIC_MANAGER\b", kcfg, re.M))
+          print(f"Multi-manager: variant={variant} có {11 - len([1 for n,s,h in REQUIRED if h not in present])}/11 manager, "
+                f"thiếu {[n for n,s,h in missing] or 'không'}, symbol={'MULTI' if has_symbol else 'DYNAMIC' if has_dynamic else 'không'}")
+          if not missing and (has_symbol or has_dynamic):
+              print("✅ Đủ 11 manager + symbol multi/dynamic, giữ nguyên.")
+              sys.exit(0)
+
+          def add_symbol():
+              global kcfg
+              if has_symbol or has_dynamic or not kcfg_p.is_file():
+                  return
+              block = ("\nconfig KSU_MULTI_MANAGER_SUPPORT\n"
+                       "\tbool \"Multi KernelSU manager support\"\n"
+                       "\tdepends on KSU && !KSU_DISABLE_MANAGER\n"
+                       "\tdefault y\n"
+                       "\thelp\n"
+                       "\t  Allow multiple trusted KernelSU Manager APK signatures.\n")
+              idx = kcfg.rfind("endmenu")
+              kcfg = (kcfg[:idx] + block + "\n" + kcfg[idx:]) if idx >= 0 else (kcfg + block)
+              kcfg_p.write_text(kcfg, encoding="utf-8")
+              print("  [+] Kconfig: thêm KSU_MULTI_MANAGER_SUPPORT")
+
+          added = []
+          if "apk_sign_keys[]" in apk:
+              # Bảng size+hash (BakaSU/ReSukiSU/FinaSU): chèn entry thiếu vào mảng đầu tiên,
+              # trước #endif đóng guard multi/dynamic nếu có, không thì trước '};'.
+              start = apk.index("apk_sign_keys[]")
+              end = apk.index("};", start)
+              body = apk[start:end]
+              has_name = "const char *name" in (apk + extra)
+              lines = ""
+              for n, s, h in missing:
+                  if has_name:
+                      lines += f'    {{ 0x{s:x}, "{h}", 0, "{n}" }}, /* inject multi-manager */\n'
+                  else:
+                      lines += f'    {{ 0x{s:x}, "{h}" }}, /* {n} (inject multi-manager) */\n'
+                  added.append(n)
+              # chèn trước #endif cuối trong mảng (giữ entry trong guard), nếu #endif đó
+              # không phải của guard lồng EXPECTED_* thì vẫn đúng vì entry nằm trong multi.
+              endif_at = body.rfind("\n#endif")
+              if endif_at >= 0 and "#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT" in body:
+                  at = start + endif_at + 1
+              else:
+                  at = end
+              apk = apk[:at] + lines + apk[at:]
+              apk_p.write_text(apk, encoding="utf-8")
+              add_symbol()
+          elif "ksu_multi_manager_hashes[]" in apk:
+              start = apk.index("ksu_multi_manager_hashes[]")
+              end = apk.index("};", start)
+              lines = "".join(f'    "{h}", /* {n} (inject multi-manager) */\n' for n, s, h in missing)
+              added = [n for n, s, h in missing]
+              apk = apk[:end] + lines + apk[end:]
+              apk_p.write_text(apk, encoding="utf-8")
+              add_symbol()
+          else:
+              # Cây single-manager (olzhas/tiann/KSU-Next...): bash ở ngoài copy
+              # apk_sign.c + throne_tracker.c đủ 11 manager từ android17-6.18.
+              print("NEED_COPY_FROM_MAIN")
+              sys.exit(3)
+
+          # Verify fail-loud: mọi hash phải có mặt sau khi bổ sung
+          apk2 = apk_p.read_text(encoding="utf-8")
+          present2 = set(re.findall(r'"([0-9a-f]{64})"', apk2 + extra))
+          still = [n for n, s, h in REQUIRED if h not in present2]
+          if still:
+              print(f"::error::Bổ sung manager xong vẫn thiếu {still}")
+              sys.exit(1)
+          print(f"✅ Đã bổ sung manager thiếu: {added or 'không (chỉ thêm symbol)'} -> đủ 11/11")
+          PYEOF
+          RC=$?
+          set -e
+          if [ "$RC" -eq 3 ]; then
+            echo "Cây single-manager thiếu bảng 11 manager, lấy apk_sign/throne_tracker từ android17-6.18..."
+            git fetch --depth=1 origin android17-6.18
+            git show FETCH_HEAD:drivers/kernelsu/manager/apk_sign.c > "$KSU_REAL/manager/apk_sign.c"
+            git show FETCH_HEAD:drivers/kernelsu/manager/throne_tracker.c > "$KSU_REAL/manager/throne_tracker.c"
+            python3 - "$KSU_REAL" << 'PYEOF2'
           import sys
           from pathlib import Path
           ksu = Path(sys.argv[1])
-          # Tương thích macro primary manager của cây đích (olzhas: EXPECTED_MANAGER_*/KSU_MANAGER_PACKAGE)
+          # Tương thích macro primary manager của cây đích (olzhas/KSU-Next: EXPECTED_MANAGER_*/KSU_MANAGER_PACKAGE)
           apk = ksu / "manager/apk_sign.c"
           s = apk.read_text(encoding="utf-8")
           if "EXPECTED_MANAGER_SIZE" not in s:
@@ -533,19 +662,23 @@ jobs:
               thr.write_text(s, encoding="utf-8")
           kcfg = ksu / "Kconfig"
           s = kcfg.read_text(encoding="utf-8")
-          block = ("\nconfig KSU_MULTI_MANAGER_SUPPORT\n"
-                   "\tbool \"Multi KernelSU manager support\"\n"
-                   "\tdepends on KSU && !KSU_DISABLE_MANAGER\n"
-                   "\tdefault y\n"
-                   "\thelp\n"
-                   "\t  Allow multiple trusted KernelSU Manager APK signatures.\n")
-          idx = s.rfind("endmenu")
-          s = (s[:idx] + block + "\n" + s[idx:]) if idx >= 0 else (s + block)
-          kcfg.write_text(s, encoding="utf-8")
-          PYEOF
-          grep -q 'ksu_multi_manager_hashes' "$KSU_REAL/manager/apk_sign.c"
-          grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_REAL/Kconfig"
-          echo "✅ Đã inject multi-manager vào in-tree KSU"
+          if "config KSU_MULTI_MANAGER_SUPPORT" not in s:
+              block = ("\nconfig KSU_MULTI_MANAGER_SUPPORT\n"
+                       "\tbool \"Multi KernelSU manager support\"\n"
+                       "\tdepends on KSU && !KSU_DISABLE_MANAGER\n"
+                       "\tdefault y\n"
+                       "\thelp\n"
+                       "\t  Allow multiple trusted KernelSU Manager APK signatures.\n")
+              idx = s.rfind("endmenu")
+              s = (s[:idx] + block + "\n" + s[idx:]) if idx >= 0 else (s + block)
+              kcfg.write_text(s, encoding="utf-8")
+          PYEOF2
+            grep -q 'ksu_multi_manager_hashes' "$KSU_REAL/manager/apk_sign.c"
+            grep -Eq '^config[[:space:]]+KSU_MULTI_MANAGER_SUPPORT\b' "$KSU_REAL/Kconfig"
+            echo "✅ Đã inject multi-manager (copy từ android17-6.18) vào $KSU_VARIANT"
+          elif [ "$RC" -ne 0 ]; then
+            exit "$RC"
+          fi
 
       - name: Verify & Fix KernelSU Kbuild & Include Paths (Linux 6.18 O=out fix)
         if: ${{ matrix.ksu_variant != 'none' }}
